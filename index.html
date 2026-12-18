@@ -57,6 +57,9 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-acti
 /* floating strips above the dock */
 .strip{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 70px);display:none;align-items:center;gap:4px;border-radius:16px;padding:4px 4px 4px 12px;width:min(440px,calc(100vw - 16px))}
 .strip.show{display:flex}
+#pivot{position:absolute;left:0;top:0;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;background:var(--acc);border:2px solid #fff;box-shadow:0 0 0 1px #0003;pointer-events:none;opacity:0;transition:opacity .12s}
+#pivot.show{opacity:.95}
+#eng{font-variant-numeric:tabular-nums}
 #sel b{flex:1;font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #sec{padding-left:8px}
 #stage:has(#sec.show) #sel{bottom:calc(env(safe-area-inset-bottom) + 124px)}
@@ -174,6 +177,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-acti
     <button id="secOff" class="ib" aria-label="End cut"><svg><use href="#i-x"/></svg></button>
   </div>
   <div id="hint" role="status"></div>
+  <div id="pivot" aria-hidden="true"></div>
 
   <div id="dock" class="glass">
     <div id="mode" style="display:flex;gap:2px">
@@ -203,6 +207,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-acti
       <option value="normal" selected>Normal</option>
       <option value="fine">Fine</option>
     </select></label>
+    <small id="eng">Loading CAD engine…</small>
     <small>Also reads IGES and BREP. Files up to about 50 MB open comfortably on an iPhone; bigger ones work best on Coarse.</small>
   </div>
   <div id="busy" role="status" aria-live="polite">
@@ -219,75 +224,218 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-acti
 
 <script type="module">
 import * as THREE from 'three';
-import { TrackballControls } from './TrackballControls.js';
 try { if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('./sw.js'); } catch {}
 {
 const $ = id => document.getElementById(id);
+const V3 = THREE.Vector3;
 const store = { get(k){ try { return localStorage.getItem(k) } catch { return null } }, set(k,v){ try { localStorage.setItem(k,v) } catch {} } };
 const sess = { get(k){ try { return sessionStorage.getItem(k) } catch { return null } }, set(k,v){ try { v==null?sessionStorage.removeItem(k):sessionStorage.setItem(k,v) } catch {} } };
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const mb = n => n >= 1e6 ? (n/1e6).toFixed(1)+' MB' : Math.max(1,Math.round(n/1e3))+' KB';
 const fmtN = n => n >= 1e6 ? (n/1e6).toFixed(2)+'M' : n >= 1e3 ? (n/1e3).toFixed(1)+'k' : String(n);
 const fmtL = v => Math.abs(v) >= 1000 ? v.toFixed(0) : Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(2);
+const sec = ms => (ms/1000).toFixed(ms < 10000 ? 1 : 0) + ' s';
 
+// Tessellation. Angular deflection sets how many facets a curve gets (0.1 rad ≈ 63 per circle);
+// linear deflection is the max chord gap as a fraction of the model size.
 const QUAL = {
-  coarse: { linearDeflectionType:'bounding_box_ratio', linearDeflection:0.004, angularDeflection:0.8 },
-  normal: { linearDeflectionType:'bounding_box_ratio', linearDeflection:0.001, angularDeflection:0.5 },
-  fine:   { linearDeflectionType:'bounding_box_ratio', linearDeflection:0.0003, angularDeflection:0.25 }
+  coarse: { linearDeflectionType:'bounding_box_ratio', linearDeflection:0.001,  angularDeflection:0.3 },
+  normal: { linearDeflectionType:'bounding_box_ratio', linearDeflection:0.0002, angularDeflection:0.1 },
+  fine:   { linearDeflectionType:'bounding_box_ratio', linearDeflection:0.00006, angularDeflection:0.05 }
 };
-const qual = $('qual');
-if (QUAL[store.get('stepv.q')]) qual.value = store.get('stepv.q');
-const qual2 = $('qual2'); qual2.value = qual.value;
-qual.onchange = () => { store.set('stepv.q', qual.value); qual2.value = qual.value; };
-qual2.onchange = () => { qual.value = qual2.value; store.set('stepv.q', qual.value); };
+const qual = $('qual'), qual2 = $('qual2');
+if (QUAL[store.get('stepv.q2')]) qual.value = store.get('stepv.q2');
+qual2.value = qual.value;
+qual.onchange = () => { store.set('stepv.q2', qual.value); qual2.value = qual.value; };
+qual2.onchange = () => { qual.value = qual2.value; store.set('stepv.q2', qual.value); };
+
+// ---------- CAD engine: download (gzip), compile once, keep a warm worker ----------
+const T0 = performance.now();
+let engineMs = 0, engineBytes = null, moduleCloneOk = true;
+function engineStatus(t) { $('eng').textContent = t; }
+async function fetchProgress(url, label) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(url + ' ' + r.status);
+  const total = +r.headers.get('content-length') || 0;
+  if (!r.body || !total) return new Uint8Array(await r.arrayBuffer());
+  const rd = r.body.getReader(), parts = []; let got = 0;
+  for (;;) {
+    const { done, value } = await rd.read(); if (done) break;
+    parts.push(value); got += value.length;
+    engineStatus(`${label} ${Math.min(99, Math.round(got / total * 100))}%`);
+  }
+  const out = new Uint8Array(got); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+const engineP = (async () => {
+  let bytes;
+  try {
+    if (!('DecompressionStream' in self)) throw 0;
+    const gz = await fetchProgress('./occt-js.wasm.gz', 'Loading CAD engine');
+    // Some servers decompress .gz on the way; only inflate real gzip bytes.
+    bytes = gz[0] === 0x1f && gz[1] === 0x8b ? await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer() : gz.buffer;
+  } catch { bytes = (await fetchProgress('./occt-js.wasm', 'Loading CAD engine')).buffer; }
+  engineStatus('Preparing CAD engine…');
+  const mod = await WebAssembly.compile(bytes);
+  engineBytes = bytes;
+  return mod;
+})();
+engineP.catch(e => engineStatus('CAD engine failed to load: ' + (e.message || e)));
+
+let warm = null;
+function spawn() {
+  const w = new Worker('./worker.js');
+  const ready = engineP.then(mod => new Promise((res, rej) => {
+    w.onmessage = ({ data }) => { if (data.stage === 'ready') res(); else if (data.stage === 'error') rej(new Error(data.message)); };
+    w.onerror = e => { e.preventDefault?.(); rej(new Error(e.message || 'The CAD engine stopped.')); };
+    if (moduleCloneOk) { try { w.postMessage({ type:'init', module: mod }); return; } catch { moduleCloneOk = false; } }
+    w.postMessage({ type:'init', bytes: engineBytes });
+  }));
+  ready.then(() => { if (!engineMs) { engineMs = performance.now() - T0; engineStatus(`CAD engine ready in ${sec(engineMs)}`); } if (moduleCloneOk) engineBytes = null; }, e => engineStatus(String(e.message || e)));
+  warm = { w, ready };
+}
+spawn();
 
 // ---------- renderer ----------
 const stage = $('stage'), canvas = $('cv');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias:true, alpha:true, stencil:true, powerPreference:'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 3));
 renderer.autoClear = false;
-const scene = new THREE.Scene();
-const capScene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 1e5);
-camera.up.set(0,0,1);
-camera.position.set(200,-200,160);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f96, 1.6));
-const key = new THREE.DirectionalLight(0xffffff, 1.8);
-key.position.set(0.4, 0.6, 1);
+const scene = new THREE.Scene(), capScene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 1e5);
+camera.up.set(0,0,1); camera.position.set(200,-200,160); camera.lookAt(0,0,0);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f96, 1.5));
+const key = new THREE.DirectionalLight(0xffffff, 1.7); key.position.set(0.3, 0.5, 1);
 camera.add(key); scene.add(camera);
-// Trackball: free 360° tumbling, no pole lock. One finger spins, two fingers pinch-zoom and pan.
-const controls = new TrackballControls(camera, canvas);
-controls.rotateSpeed = 3.2; controls.zoomSpeed = 1.4; controls.panSpeed = 0.9;
-controls.staticMoving = false; controls.dynamicDampingFactor = 0.18;
-let dirty = true, radius = 100;
+let dirty = true;
 const redraw = () => { dirty = true };
-controls.addEventListener('change', redraw);
+let W = 1, H = 1;
 function size() {
-  const w = stage.clientWidth, h = stage.clientHeight;
-  renderer.setSize(w, h, false);
-  camera.aspect = w / Math.max(1,h); camera.updateProjectionMatrix();
-  controls.handleResize(); redraw();
+  W = stage.clientWidth; H = stage.clientHeight;
+  renderer.setSize(W, H, false);
+  camera.aspect = W / Math.max(1,H); camera.updateProjectionMatrix(); redraw();
 }
 const ro = new ResizeObserver(size); ro.observe(stage);
+const sphere = new THREE.Sphere(new V3(), 100);
 renderer.setAnimationLoop(() => {
-  controls.update();
   if (!dirty) return;
   dirty = false;
-  const dist = camera.position.distanceTo(controls.target);
-  camera.near = Math.max(dist / 300, radius / 1e5); camera.far = dist + radius * 6; camera.updateProjectionMatrix();
+  // Tight near/far around the model keeps depth precise when zoomed far in.
+  const dc = camera.position.distanceTo(sphere.center), R = sphere.radius;
+  camera.near = Math.max(dc - R * 1.05, Math.min(R * 1e-3, ctl.focus * 0.05), R * 1e-6);
+  camera.far = dc + R * 1.05; camera.updateProjectionMatrix();
   draw();
 });
 
+// ---------- touch / mouse controls: orbit about the touched point, no momentum ----------
+const ray = new THREE.Raycaster();
+const ndc = (x, y) => { const r = canvas.getBoundingClientRect(); return new THREE.Vector2((x-r.left)/r.width*2-1, -(y-r.top)/r.height*2+1); };
+function pickHit(x, y, filter) {
+  if (!model) return null;
+  ray.setFromCamera(ndc(x, y), camera);
+  const hits = ray.intersectObject(model, true);
+  for (const h of hits) if (h.object.isMesh && isShown(h.object) && (!clip.on || clip.plane.distanceToPoint(h.point) >= -1e-6) && (!filter || filter(h))) return h;
+  return null;
+}
+const ctl = {
+  target: new V3(), pivot: new V3(), anchor: new V3(), focus: 100,
+  pts: new Map(), mode: null, last: null,
+  fwd() { return new V3(0,0,-1).applyQuaternion(camera.quaternion); },
+  planePoint(x, y, through) {
+    ray.setFromCamera(ndc(x, y), camera);
+    const p = new V3(), pl = new THREE.Plane().setFromNormalAndCoplanarPoint(this.fwd(), through || this.target);
+    return ray.ray.intersectPlane(pl, p) || (through || this.target).clone();
+  },
+  under(x, y) { const h = pickHit(x, y, h => !h.object.userData.ghost); return h ? h.point.clone() : this.planePoint(x, y); },
+  rotate(dx, dy) {
+    const k = 1.2 * Math.PI / Math.max(200, Math.min(W, H)); // a swipe across the short side ≈ 216°
+    const right = new V3().setFromMatrixColumn(camera.matrixWorld, 0), up = new V3().setFromMatrixColumn(camera.matrixWorld, 1);
+    const q = new THREE.Quaternion().setFromAxisAngle(up, -dx * k).multiply(new THREE.Quaternion().setFromAxisAngle(right, -dy * k));
+    const p = this.pivot;
+    camera.position.sub(p).applyQuaternion(q).add(p);
+    this.target.sub(p).applyQuaternion(q).add(p);
+    camera.quaternion.premultiply(q); camera.updateMatrixWorld();
+  },
+  pan(dx, dy, at) {
+    const depth = Math.max(1e-6, at.clone().sub(camera.position).dot(this.fwd()));
+    const wpp = 2 * depth * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / H;
+    const right = new V3().setFromMatrixColumn(camera.matrixWorld, 0), up = new V3().setFromMatrixColumn(camera.matrixWorld, 1);
+    const m = right.multiplyScalar(-dx * wpp).addScaledVector(up, dy * wpp);
+    camera.position.add(m); this.target.add(m); camera.updateMatrixWorld();
+  },
+  zoomAt(P, s) {
+    const d = camera.position.distanceTo(P);
+    s = Math.min(s, d / (sphere.radius * 2e-4));       // don't pass through the point
+    s = Math.max(s, d / (sphere.radius * 50));          // don't fly off forever
+    camera.position.sub(P).divideScalar(s).add(P);
+    this.target.sub(P).divideScalar(s).add(P);
+    this.focus = camera.position.distanceTo(P);
+    camera.updateMatrixWorld();
+  },
+  begin() {
+    const list = [...this.pts.values()];
+    if (list.length === 1) {
+      const p = list[0];
+      if (p.btn === 1 || p.btn === 2 || p.shift) { this.mode = 'pan'; this.anchor.copy(this.under(p.x, p.y)); }
+      else { this.mode = 'rotate'; this.pivot.copy(this.under(p.x, p.y)); this.focus = camera.position.distanceTo(this.pivot); showPivot(p.x, p.y); }
+    } else if (list.length === 2) {
+      const [a, b] = list, mx = (a.x+b.x)/2, my = (a.y+b.y)/2;
+      this.mode = 'pinch'; this.last = { mx, my, d: Math.hypot(a.x-b.x, a.y-b.y) };
+      this.anchor.copy(this.under(mx, my)); hidePivot();
+    } else this.mode = 'idle';
+  }
+};
+const pivotEl = $('pivot');
+function showPivot(x, y) { const r = stage.getBoundingClientRect(); pivotEl.style.transform = `translate(${x - r.left}px,${y - r.top}px)`; pivotEl.classList.add('show'); }
+function hidePivot() { pivotEl.classList.remove('show'); }
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('pointerdown', e => {
+  if (!model) return;
+  canvas.setPointerCapture?.(e.pointerId);
+  ctl.pts.set(e.pointerId, { x:e.clientX, y:e.clientY, btn:e.button, shift:e.shiftKey });
+  // A second finger always starts a pinch; a third does nothing. Lifting back to one finger never rotates.
+  if (ctl.pts.size <= 2) ctl.begin(); else ctl.mode = 'idle';
+});
+canvas.addEventListener('pointermove', e => {
+  const p = ctl.pts.get(e.pointerId); if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y;
+  p.x = e.clientX; p.y = e.clientY;
+  if (ctl.mode === 'rotate') ctl.rotate(dx, dy);
+  else if (ctl.mode === 'pan') ctl.pan(dx, dy, ctl.anchor);
+  else if (ctl.mode === 'pinch' && ctl.pts.size === 2) {
+    const [a, b] = [...ctl.pts.values()], mx = (a.x+b.x)/2, my = (a.y+b.y)/2, d = Math.hypot(a.x-b.x, a.y-b.y);
+    if (ctl.last.d > 0 && d > 0) ctl.zoomAt(ctl.anchor, d / ctl.last.d);
+    ctl.pan(mx - ctl.last.mx, my - ctl.last.my, ctl.anchor);
+    ctl.anchor.copy(ctl.planePoint(mx, my, ctl.anchor));
+    ctl.last = { mx, my, d };
+  } else return;
+  redraw();
+});
+const lift = e => {
+  ctl.pts.delete(e.pointerId);
+  if (!ctl.pts.size) { ctl.mode = null; hidePivot(); }
+  else if (ctl.mode === 'pinch') ctl.mode = 'idle';
+};
+canvas.addEventListener('pointerup', lift);
+canvas.addEventListener('pointercancel', lift);
+canvas.addEventListener('wheel', e => {
+  if (!model) return;
+  e.preventDefault();
+  const s = Math.exp(-e.deltaY * (e.ctrlKey ? 0.012 : 0.0016));
+  ctl.zoomAt(ctl.under(e.clientX, e.clientY), s); redraw();
+}, { passive:false });
+
 // ---------- materials ----------
-let model = null, items = [], byObj = new Map(), selected = null, edgesOn = false, stats = null;
-const matCache = new Map(), ghostCache = new Map();
-const selMat = new THREE.MeshStandardMaterial({ color:0xff4f00, emissive:0xff4f00, emissiveIntensity:0.35, roughness:0.5, metalness:0.1 });
-const edgeMat = new THREE.LineBasicMaterial({ color:0x1a1b1e, transparent:true, opacity:0.55 });
+let model = null, items = [], byObj = new Map(), selected = null, edgesOn = store.get('stepv.edges') !== '0', stats = null;
+const matCache = new Map(), ghostCache = new Map(), lines = [];
+const selMat = new THREE.MeshStandardMaterial({ color:0xff4f00, emissive:0xff4f00, emissiveIntensity:0.35, roughness:0.5, metalness:0.1, polygonOffset:true, polygonOffsetFactor:1, polygonOffsetUnits:1 });
+const edgeMat = new THREE.LineBasicMaterial({ color:0x1b1c1f });
+const edgeGhostMat = new THREE.LineBasicMaterial({ color:0x1b1c1f, transparent:true, opacity:0.18, depthWrite:false });
 function mat(rgb) {
   const k = rgb ? rgb.map(v=>v.toFixed(3)).join(',') : 'd';
   let m = matCache.get(k);
   if (!m) {
-    m = new THREE.MeshStandardMaterial({ color: rgb ? new THREE.Color().setRGB(rgb[0],rgb[1],rgb[2],THREE.SRGBColorSpace) : 0xb4b8be, roughness:0.55, metalness:0.12, polygonOffset:true, polygonOffsetFactor:1, polygonOffsetUnits:1, side: clip.on ? THREE.DoubleSide : THREE.FrontSide });
+    m = new THREE.MeshStandardMaterial({ color: rgb ? new THREE.Color().setRGB(rgb[0],rgb[1],rgb[2],THREE.SRGBColorSpace) : 0xb4b8be, roughness:0.5, metalness:0.1, polygonOffset:true, polygonOffsetFactor:1, polygonOffsetUnits:1, side: clip.on ? THREE.DoubleSide : THREE.FrontSide });
     matCache.set(k, m);
   }
   return m;
@@ -295,13 +443,14 @@ function mat(rgb) {
 function ghostOf(m) {
   if (Array.isArray(m)) return m.map(ghostOf);
   let g = ghostCache.get(m);
-  if (!g) { g = m.clone(); g.transparent = true; g.opacity = 0.18; g.depthWrite = false; g.side = THREE.DoubleSide; ghostCache.set(m, g); }
+  if (!g) { g = m.clone(); g.transparent = true; g.opacity = 0.16; g.depthWrite = false; g.side = THREE.DoubleSide; ghostCache.set(m, g); }
   return g;
 }
 const ghosts = new Set();
 function paint(mesh) {
   const hi = selected && isUnder(mesh, selected.obj);
   mesh.material = hi ? selMat : mesh.userData.ghost ? ghostOf(mesh.userData.base) : mesh.userData.base;
+  if (mesh.userData.edges) mesh.userData.edges.material = mesh.userData.ghost ? edgeGhostMat : edgeMat;
 }
 const meshesOf = obj => { const a = []; obj.traverse(o => { if (o.isMesh) a.push(o) }); return a; };
 const isUnder = (o, a) => { for (let p = o; p; p = p.parent) if (p === a) return true; return false; };
@@ -314,10 +463,9 @@ function clearModel() {
   geos.forEach(g => g.dispose());
   matCache.forEach(m => m.dispose()); matCache.clear();
   ghostCache.forEach(m => m.dispose()); ghostCache.clear();
-  ghosts.clear(); undo.length = 0; syncUndo();
+  ghosts.clear(); undo.length = 0; syncUndo(); lines.length = 0;
   model = null; items = []; byObj.clear(); selected = null; stats = null;
-  $('sel').classList.remove('show'); $('read').textContent = ''; document.body.classList.remove('has'); $('tree').innerHTML = '';
-  edgesOn = false; $('bEdge').classList.remove('on');
+  $('sel').classList.remove('show'); $('read').textContent = ''; $('tree').innerHTML = ''; document.body.classList.remove('has');
   endCut();
   renderer.renderLists.dispose(); redraw();
 }
@@ -346,9 +494,9 @@ function setGhost(obj, v) {
 }
 const allGhost = obj => meshesOf(obj).every(m => m.userData.ghost);
 
-// ---------- loading ----------
-const STEPS = [['engine','Load CAD engine'],['read','Read file'],['parse','Parse and mesh geometry'],['pack','Pack triangles'],['build','Build 3D scene']];
-let worker = null, timer = null, t0 = 0;
+// ---------- opening files ----------
+const STEPS = [['engine','Start CAD engine'],['read','Read file'],['parse','Parse and mesh geometry'],['pack','Pack triangles'],['build','Build 3D scene']];
+let job = null, timer = null, t0 = 0;
 function busy(on, stageName) {
   $('busy').classList.toggle('show', on);
   if (!on) { clearInterval(timer); return; }
@@ -373,38 +521,62 @@ function dialog(h, p, buttons, listHtml, onList) {
     $('dlgL').onclick = e => { const b = e.target.closest('button'); if (b && onList) { close(null); onList(b); } };
   });
 }
+function startTimer() {
+  t0 = performance.now();
+  clearInterval(timer);
+  timer = setInterval(() => $('busyT').textContent = sec(performance.now()-t0), 100);
+}
 
-async function openFile(file, fromRecent) {
-  if (!file) return;
+// src: a File, or { name, url } for the sample. rec: a recent-file record (already cached).
+async function openFile(src, rec) {
+  if (!src) return;
   let q = qual.value;
-  if (file.size > 150e6) {
-    const r = await dialog('This is a big file', `${mb(file.size)} is near what an iPhone browser tab can hold while the CAD engine runs. Coarse quality gives it the best chance; Safari may still reload the page if memory runs out.`, [{t:'Cancel',v:null},{t:'Open on Coarse',v:'coarse',pri:true}]);
+  const size = src.size || 0;
+  if (size > 150e6) {
+    const r = await dialog('This is a big file', `${mb(size)} is near what an iPhone browser tab can hold while the CAD engine runs. Coarse quality gives it the best chance; Safari may still reload the page if memory runs out.`, [{t:'Cancel',v:null},{t:'Open on Coarse',v:'coarse',pri:true}]);
     if (!r) return; q = r;
-  } else if (file.size > 50e6 && q !== 'coarse') {
-    q = await dialog('Large file', `${mb(file.size)} will mesh faster and use less memory on Coarse.`, [{t:'Keep '+q,v:q},{t:'Use Coarse',v:'coarse',pri:true}]);
+  } else if (size > 60e6 && q !== 'coarse') {
+    q = await dialog('Large file', `${mb(size)} will mesh faster and use less memory on Coarse.`, [{t:'Keep '+q,v:q},{t:'Use Coarse',v:'coarse',pri:true}]);
   }
   clearModel();
   $('empty').style.display = 'none';
-  $('title').textContent = file.name;
-  sess.set('stepv.inflight', JSON.stringify({ name:file.name, size:file.size, q }));
-  t0 = performance.now();
+  $('title').textContent = src.name;
+  startTimer();
+
+  // Already meshed on this phone? Reopen from the cache instantly.
+  const cached = rec ? await meshFor(rec.id) : src instanceof File ? await cachedFor(src, q) : null;
+  if (cached) {
+    busy(true, 'build');
+    setTimeout(() => { try { build(cached.mesh, src.name, { cached: true }); finish(null); touchRecent(cached.id); } catch (e) { finish(e.message || String(e)); } }, 20);
+    return;
+  }
+  if (rec) { const blob = await blobFor(rec.id); if (!blob) return finish('This recent file is no longer stored on the phone.'); src = new File([blob], rec.name, { lastModified: rec.lm }); }
+
+  sess.set('stepv.inflight', JSON.stringify({ name:src.name, size, q }));
   busy(true, 'engine');
-  timer = setInterval(() => $('busyT').textContent = ((performance.now()-t0)/1000).toFixed(1)+' s', 100);
-  worker = new Worker('./worker.js');
-  worker.onmessage = ({ data }) => {
+  const w = warm; warm = null;
+  job = w.w;
+  try { await w.ready; } catch (e) { job = null; w.w.terminate(); spawn(); return finish('The CAD engine could not start: ' + (e.message || e)); }
+  if (job !== w.w) return; // cancelled
+  const tParse0 = performance.now();
+  w.w.onmessage = ({ data }) => {
     if (data.stage === 'done') {
       busy(true, 'build');
-      const w = worker; worker = null; w.terminate(); // frees the WASM heap
+      job = null; w.w.terminate(); // frees the whole WASM heap
       setTimeout(() => {
-        try { build(data, file.name); finish(null); if (!fromRecent) remember(file); } catch (e) { finish(e.message || String(e)); }
-      }, 30);
-    } else if (data.stage === 'error') { stop(); finish(data.message); }
+        try {
+          build(data, src.name, { parseMs: data.parseMs, totalParse: performance.now() - tParse0 });
+          finish(null);
+          if (src instanceof File) remember(src, q, data);
+        } catch (e) { finish(e.message || String(e)); }
+        setTimeout(spawn, 300);
+      }, 20);
+    } else if (data.stage === 'error') { job = null; w.w.terminate(); spawn(); finish(data.message); }
     else busy(true, data.stage);
   };
-  worker.onerror = e => { e.preventDefault?.(); stop(); finish(/memory|alloc|abort/i.test(e.message||'') ? 'Ran out of memory while meshing. Try Coarse quality.' : (e.message || 'The CAD engine stopped unexpectedly. It may have run out of memory; try Coarse quality.')); };
-  worker.postMessage({ file, format: fmtOf(file.name), params: QUAL[q] });
+  w.w.onerror = e => { e.preventDefault?.(); job = null; w.w.terminate(); spawn(); finish(/memory|alloc|abort/i.test(e.message||'') ? 'Ran out of memory while meshing. Try Coarse quality.' : (e.message || 'The CAD engine stopped unexpectedly. It may have run out of memory; try Coarse quality.')); };
+  w.w.postMessage({ type:'parse', file: src instanceof File ? src : null, url: src.url || null, format: fmtOf(src.name), params: QUAL[q] });
 }
-function stop() { if (worker) { worker.terminate(); worker = null; } }
 function finish(err) {
   busy(false); sess.set('stepv.inflight', null);
   if (err) {
@@ -412,81 +584,91 @@ function finish(err) {
     dialog('Could not open the file', err, [{t:'OK',v:1,pri:true}]);
   }
 }
-$('cancel').onclick = () => { stop(); busy(false); sess.set('stepv.inflight', null); $('empty').style.display = ''; $('title').textContent = 'STEP viewer'; };
+$('cancel').onclick = () => { if (job) { job.terminate(); job = null; spawn(); } busy(false); sess.set('stepv.inflight', null); $('empty').style.display = ''; $('title').textContent = 'STEP viewer'; };
 for (const id of ['file','file2']) $(id).onchange = e => { const f = e.target.files[0]; e.target.value = ''; openFile(f); };
-$('sample').onclick = async () => {
-  try {
-    const r = await fetch('./sample-assembly.stp');
-    openFile(new File([await r.blob()], 'sample-assembly.stp'), true);
-  } catch (e) { dialog('Sample not available', String(e.message||e), [{t:'OK',v:1,pri:true}]); }
-};
+$('sample').onclick = () => openFile({ name:'sample-assembly.stp', url:'./sample-assembly.stp' });
 stage.addEventListener('dragover', e => e.preventDefault());
 stage.addEventListener('drop', e => { e.preventDefault(); openFile(e.dataTransfer.files[0]); });
 
-// Previous run died mid-parse (iOS reloads the page when a tab runs out of memory).
+// The previous run died mid-parse (iOS reloads a tab that runs out of memory).
 {
   const prev = sess.get('stepv.inflight');
   if (prev) {
     sess.set('stepv.inflight', null);
     try {
       const p = JSON.parse(prev);
-      qual.value = 'coarse'; store.set('stepv.q','coarse');
+      qual.value = qual2.value = 'coarse'; store.set('stepv.q2','coarse');
       dialog('The last file ran out of memory', `${p.name} (${mb(p.size)}) made Safari reload the page. Quality is now set to Coarse; open it again to retry. Closing other tabs and apps also frees memory.`, [{t:'OK',v:1,pri:true}]);
     } catch {}
   }
 }
 
-// ---------- recent files (kept on this device in IndexedDB) ----------
-const RECENT_MAX = 8, RECENT_BYTES = 250e6;
+// ---------- recent files + mesh cache (IndexedDB, on this device only) ----------
+// meta: small records for the list. data: the original file and its finished mesh, so a reopen skips parsing.
+const RECENT_MAX = 6, CACHE_BYTES = 600e6;
+let dbP = null;
 function db() {
-  return new Promise((res, rej) => {
+  return dbP ||= new Promise((res, rej) => {
     try {
-      const r = indexedDB.open('stepv', 1);
-      r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath:'id' });
+      const r = indexedDB.open('stepv', 2);
+      r.onupgradeneeded = () => {
+        const d = r.result;
+        for (const n of ['files']) if (d.objectStoreNames.contains(n)) d.deleteObjectStore(n);
+        if (!d.objectStoreNames.contains('meta')) d.createObjectStore('meta', { keyPath:'id' });
+        if (!d.objectStoreNames.contains('data')) d.createObjectStore('data');
+      };
       r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
     } catch (e) { rej(e); }
   });
 }
-async function recents() {
-  try {
-    const d = await db();
-    return await new Promise(res => { const q = d.transaction('files').objectStore('files').getAll(); q.onsuccess = () => res(q.result.sort((a,b) => b.at - a.at)); q.onerror = () => res([]); });
-  } catch { return []; }
+const req = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+async function recents() { try { const d = await db(); return (await req(d.transaction('meta').objectStore('meta').getAll())).sort((a,b) => b.at - a.at); } catch { return []; } }
+async function dataFor(id) { try { const d = await db(); return await req(d.transaction('data').objectStore('data').get(id)); } catch { return null; } }
+async function meshFor(id) { const x = await dataFor(id); return x && x.mesh ? { id, mesh: x.mesh } : null; }
+async function blobFor(id) { const x = await dataFor(id); return x && x.blob; }
+async function cachedFor(file, q) {
+  const r = (await recents()).find(r => r.name === file.name && r.size === file.size && r.lm === file.lastModified && r.q === q);
+  return r ? meshFor(r.id) : null;
 }
-async function remember(file) {
-  if (file.size > RECENT_BYTES) return;
+function meshBytes(m) { let n = 0; for (const g of m.geos) n += g.pos.byteLength + (g.nrm ? g.nrm.byteLength : 0) + g.idx.byteLength + g.edges.byteLength; return n; }
+async function remember(file, q, mesh) {
   try {
+    const bytes = meshBytes(mesh);
+    const keepMesh = bytes < 250e6;
     const list = await recents(), d = await db();
-    const tx = d.transaction('files', 'readwrite'), st = tx.objectStore('files');
-    list.filter(r => r.name === file.name && r.size === file.size).forEach(r => st.delete(r.id));
-    const keep = list.filter(r => !(r.name === file.name && r.size === file.size));
-    let total = file.size;
-    keep.forEach((r, i) => { total += r.size; if (i >= RECENT_MAX - 1 || total > RECENT_BYTES * 2) st.delete(r.id); });
-    st.put({ id: Date.now() + Math.random(), name: file.name, size: file.size, at: Date.now(), blob: file });
+    const tx = d.transaction(['meta','data'], 'readwrite'), M = tx.objectStore('meta'), D = tx.objectStore('data');
+    const dup = r => r.name === file.name && r.size === file.size;
+    list.filter(dup).forEach(r => { M.delete(r.id); D.delete(r.id); });
+    let total = file.size + (keepMesh ? bytes : 0);
+    list.filter(r => !dup(r)).forEach((r, i) => { total += r.bytes || r.size; if (i >= RECENT_MAX - 1 || total > CACHE_BYTES) { M.delete(r.id); D.delete(r.id); } });
+    const id = Date.now() + Math.random();
+    M.put({ id, name:file.name, size:file.size, lm:file.lastModified, q, at:Date.now(), bytes: file.size + (keepMesh ? bytes : 0) });
+    D.put({ blob:file, mesh: keepMesh ? mesh : null }, id);
     tx.oncomplete = showRecents;
   } catch {}
 }
+async function touchRecent(id) { try { const d = await db(); const M = d.transaction('meta','readwrite').objectStore('meta'); const r = await req(M.get(id)); if (r) { r.at = Date.now(); M.put(r); } } catch {} }
 const ago = t => { const m = (Date.now()-t)/6e4; return m < 60 ? Math.max(1,Math.round(m))+' min ago' : m < 1440 ? Math.round(m/60)+' h ago' : Math.round(m/1440)+' d ago'; };
 const recentRows = list => list.map(r => `<button class="rf" data-id="${r.id}"><span>${esc(r.name)}</span><small>${mb(r.size)} · ${ago(r.at)}</small></button>`).join('');
 let recentList = [];
 async function showRecents() { recentList = await recents(); $('recent').innerHTML = recentList.length ? '<span class="lbl">Recent</span>' + recentRows(recentList.slice(0,4)) : ''; }
-const openRecent = b => { const r = recentList.find(x => String(x.id) === b.dataset.id); if (r) openFile(new File([r.blob], r.name), true); };
+const openRecent = b => { const r = recentList.find(x => String(x.id) === b.dataset.id); if (r) openFile({ name:r.name, size:r.size }, r); };
 $('recent').onclick = e => { const b = e.target.closest('.rf'); if (b) openRecent(b); };
 $('bRecent').onclick = async () => {
   await showRecents();
-  if (!recentList.length) return dialog('No recent files', 'Files you open are kept on this phone so you can reopen them here in one tap.', [{t:'OK',v:1,pri:true}]);
+  if (!recentList.length) return dialog('No recent files', 'Files you open are kept on this phone, already meshed, so they reopen here in one tap.', [{t:'OK',v:1,pri:true}]);
   dialog('Recent files', '', [{t:'Clear list',v:'clear'},{t:'Close',v:1,pri:true}], recentRows(recentList), openRecent).then(async v => {
-    if (v === 'clear') { try { const d = await db(); d.transaction('files','readwrite').objectStore('files').clear().onsuccess = showRecents; } catch {} }
+    if (v === 'clear') { try { const d = await db(); const tx = d.transaction(['meta','data'],'readwrite'); tx.objectStore('meta').clear(); tx.objectStore('data').clear(); tx.oncomplete = showRecents; } catch {} }
   });
 };
 showRecents();
 
 // ---------- scene build ----------
-function build(data, fileName) {
-  const geos = data.meshes.map(m => {
+function build(data, fileName, info) {
+  const G = data.geos.map(m => {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(m.pos, 3));
-    if (m.nrm && m.nrm.length === m.pos.length) g.setAttribute('normal', new THREE.BufferAttribute(m.nrm, 3));
+    if (m.nrm) g.setAttribute('normal', new THREE.BufferAttribute(m.nrm, 3));
     g.setIndex(new THREE.BufferAttribute(m.idx, 1));
     if (!m.nrm) g.computeVertexNormals();
     let mats;
@@ -497,46 +679,50 @@ function build(data, fileName) {
         if (i === undefined) { i = list.length; list.push(mm); keyIx.set(mm, i); }
         g.addGroup(gr.start, gr.count, i);
       }
-      mats = list.length > 1 ? list : list[0];
-      if (list.length === 1) g.clearGroups();
+      if (list.length > 1) mats = list; else { mats = list[0]; g.clearGroups(); }
     } else mats = mat(m.color);
     g.computeBoundingBox(); g.computeBoundingSphere();
-    return { g, mats, name: m.name, tris: m.idx.length / 3 };
+    let eg = null;
+    if (m.edges && m.edges.length) { eg = new THREE.BufferGeometry(); eg.setAttribute('position', new THREE.BufferAttribute(m.edges, 3)); eg.computeBoundingSphere(); }
+    return { g, eg, mats, name: m.name, tris: m.idx.length / 3 };
   });
   let tris = 0, parts = 0;
   const root = new THREE.Group(); root.name = fileName;
-  const mk = (gm, name) => { const me = new THREE.Mesh(gm.g, gm.mats); me.name = name; me.userData.base = gm.mats; tris += gm.tris; parts++; return me; };
-  function node(n, parentObj, parentItem, depth) {
-    const label = n.name || (depth === 0 ? fileName : 'Unnamed');
-    let obj, it;
-    if ((!n.children || !n.children.length) && n.meshes.length === 1) {
-      const gm = geos[n.meshes[0]];
-      obj = mk(gm, label);
-      it = { obj, label, kids: [], parent: parentItem, tris: gm.tris };
+  const mk = gm => {
+    const me = new THREE.Mesh(gm.g, gm.mats); me.userData.base = gm.mats; tris += gm.tris; parts++;
+    if (gm.eg) { const l = new THREE.LineSegments(gm.eg, edgeMat); l.raycast = () => {}; l.visible = edgesOn; me.add(l); me.userData.edges = l; lines.push(l); }
+    return me;
+  };
+  function node(n, parentObj, parentItem) {
+    const label = n.name || 'Unnamed';
+    const obj = new THREE.Group(); obj.name = label;
+    if (n.transform && n.transform.length === 16) { obj.matrix.fromArray(n.transform); obj.matrixAutoUpdate = false; }
+    const it = { obj, label, kids: [], parent: parentItem, tris: 0 };
+    const kids = n.children || [];
+    if (!kids.length && n.meshes.length === 1) {
+      const me = mk(G[n.meshes[0]]); me.name = label; obj.add(me); byObj.set(me, it); it.tris = G[n.meshes[0]].tris;
     } else {
-      obj = new THREE.Group(); obj.name = label;
-      it = { obj, label, kids: [], parent: parentItem, tris: 0 };
-      for (const mi of n.meshes) {
-        const gm = geos[mi], me = mk(gm, gm.name || label);
-        obj.add(me);
+      for (const gi of n.meshes) {
+        const gm = G[gi], me = mk(gm); me.name = gm.name || label; obj.add(me);
         const k = { obj: me, label: me.name, kids: [], parent: it, tris: gm.tris };
         it.kids.push(k); byObj.set(me, k);
       }
-      for (const c of n.children || []) node(c, obj, it, depth+1);
+      for (const c of kids) node(c, obj, it);
     }
     parentObj.add(obj); byObj.set(obj, it);
     if (parentItem) parentItem.kids.push(it);
     return it;
   }
+  let r = data.roots.length === 1 ? data.roots[0] : { name: fileName, meshes: [], children: data.roots };
   // Skip empty wrapper levels so the tree starts at the real assembly.
-  let r = data.root;
-  while (r && !r.meshes.length && r.children && r.children.length === 1 && r.children[0].children?.length) r = r.children[0];
-  const top = node(r, root, null, 0);
+  while (r && !r.meshes.length && r.children && r.children.length === 1 && r.children[0].children?.length && !(r.transform && r.transform.some((v,i) => v !== (i % 5 ? 0 : 1)))) r = r.children[0];
+  const top = node(r, root, null);
   const count = it => it.tris = it.kids.length ? it.kids.reduce((s,k)=>s+count(k), it.tris) : it.tris;
   count(top);
   items = [top]; top.open = true;
   model = root; scene.add(model); document.body.classList.add('has');
-  stats = { tris, parts, ms: performance.now() - t0 };
+  model.updateMatrixWorld(true);
+  stats = { tris, parts, info, ms: performance.now() - t0 };
   updateBox(); view('iso');
   renderTree();
 }
@@ -548,26 +734,34 @@ function visBox() {
 let fullBox = new THREE.Box3();
 function updateBox() {
   fullBox = visBox();
-  const s = fullBox.getSize(new THREE.Vector3());
-  radius = Math.max(s.length() / 2, 1e-3);
-  $('read').textContent = `${fmtL(s.x)} × ${fmtL(s.y)} × ${fmtL(s.z)} mm · ${stats.parts} bodies · ${fmtN(stats.tris)} tris · ${(stats.ms/1000).toFixed(1)} s`;
+  fullBox.getBoundingSphere(sphere); sphere.radius = Math.max(sphere.radius, 1e-3);
+  const s = fullBox.getSize(new V3()), i = stats.info || {};
+  const t = i.cached ? `reopened in ${sec(stats.ms)}` : `parsed in ${sec(i.parseMs || 0)}`;
+  $('read').textContent = `${fmtL(s.x)} × ${fmtL(s.y)} × ${fmtL(s.z)} mm · ${stats.parts} bodies · ${fmtN(stats.tris)} tris · ${t}`;
 }
 
-// ---------- camera ----------
+// ---------- camera views ----------
 function fit(dir, up, box) {
   box = box || visBox(); if (box.isEmpty()) box = fullBox; if (box.isEmpty()) return;
-  const d = dir ? dir.clone().normalize() : camera.position.clone().sub(controls.target).normalize();
-  if (up) camera.up.copy(up);
-  const sph = box.getBoundingSphere(new THREE.Sphere());
-  const fov = THREE.MathUtils.degToRad(camera.fov);
-  const fitR = sph.radius / Math.sin(Math.min(fov, 2 * Math.atan(Math.tan(fov/2) * camera.aspect)) / 2) * 1.05;
-  controls.target.copy(sph.center);
-  camera.position.copy(sph.center).addScaledVector(d, fitR);
-  camera.lookAt(sph.center);
-  controls.update(); redraw();
+  const d = dir ? dir.clone().normalize() : camera.position.clone().sub(ctl.target).normalize();
+  camera.up.copy(up || new V3().setFromMatrixColumn(camera.matrixWorld, 1));
+  // Frame the box itself (not its bounding sphere) so flat or long parts fill the screen.
+  const c = box.getCenter(new V3());
+  camera.position.copy(c).add(d); camera.lookAt(c); camera.updateMatrixWorld();
+  const inv = camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+  const tV = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) * 0.86, tH = tV * camera.aspect;
+  const cc = c.clone().applyMatrix4(inv), p = new V3();
+  let dist = 1e-6;
+  for (let i = 0; i < 8; i++) {
+    p.set(i&1?box.max.x:box.min.x, i&2?box.max.y:box.min.y, i&4?box.max.z:box.min.z).applyMatrix4(inv).sub(cc);
+    dist = Math.max(dist, p.z + Math.abs(p.x) / tH, p.z + Math.abs(p.y) / tV);
+  }
+  ctl.target.copy(c); ctl.focus = dist;
+  camera.position.copy(c).addScaledVector(d, dist);
+  camera.updateMatrixWorld(); redraw();
 }
-const Z = new THREE.Vector3(0,0,1), Y = new THREE.Vector3(0,1,0);
-const VIEWS = { iso:[new THREE.Vector3(1,-1,0.8), Z], front:[new THREE.Vector3(0,-1,0), Z], top:[new THREE.Vector3(0,0,1), Y], right:[new THREE.Vector3(1,0,0), Z] };
+const Z = new V3(0,0,1), Y = new V3(0,1,0);
+const VIEWS = { iso:[new V3(1,-1,0.8), Z], front:[new V3(0,-1,0), Z], top:[new V3(0,0,1), Y], right:[new V3(1,0,0), Z] };
 const view = k => fit(VIEWS[k][0], VIEWS[k][1]);
 $('bFit').onclick = () => fit(null);
 $('bIso').onclick = () => view('iso');
@@ -587,8 +781,7 @@ document.querySelectorAll('.menu').forEach(m => m.addEventListener('click', e =>
 $('file').addEventListener('change', () => menu(null, false));
 
 // ---------- tap modes ----------
-let mode = 'select';
-let hintT = 0;
+let mode = 'select', hintT = 0;
 function flash(t) { clearTimeout(hintT); $('hint').textContent = t || ''; $('hint').classList.toggle('show', !!t && !!model); if (t) hintT = setTimeout(() => $('hint').classList.remove('show'), 2600); }
 const HINTS = { hide:'Tap bodies to hide them', ghost:'Tap bodies to make them see-through', cut:'Tap a face to cut there' };
 function setMode(m) {
@@ -607,55 +800,59 @@ function select(it) {
   renderTree(); redraw();
   if (it) document.querySelector('.it.sel')?.scrollIntoView({ block:'nearest' });
 }
+const boxOf = obj => { const b = new THREE.Box3(); obj.updateMatrixWorld(true); obj.traverse(o => { if (o.isMesh) b.union(o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld)) }); return b; };
 $('selX').onclick = () => select(null);
-$('selZoom').onclick = () => selected && fit(null, null, new THREE.Box3().setFromObject(selected.obj));
+$('selZoom').onclick = () => selected && fit(null, null, boxOf(selected.obj));
 $('selHide').onclick = () => { if (!selected) return; const it = selected; select(null); setVisible([it.obj], false); renderTree(); redraw(); };
 $('selGhost').onclick = () => { if (!selected) return; const it = selected; select(null); setGhost(it.obj, !allGhost(it.obj)); renderTree(); redraw(); };
 $('selIso').onclick = () => {
   if (!selected) return;
   const sel = selected.obj, objs = [];
-  model.traverse(o => { if (o === model) return; const v = isUnder(o, sel) || isUnder(sel, o); if (o.visible !== v) objs.push([o, v]); });
-  const list = objs.map(([o, v]) => [o, 'visible', o.visible]); objs.forEach(([o, v]) => o.visible = v);
+  model.traverse(o => { if (o === model || o.isLineSegments) return; const v = isUnder(o, sel) || isUnder(sel, o); if (o.visible !== v) objs.push([o, v]); });
+  const list = objs.map(([o]) => [o, 'visible', o.visible]); objs.forEach(([o, v]) => o.visible = v);
   if (list.length) record(list);
-  renderTree(); fit(null, null, new THREE.Box3().setFromObject(sel));
+  renderTree(); fit(null, null, boxOf(sel));
 };
 function showAll() {
   if (!model) return;
-  const list = []; model.traverse(o => { if (!o.visible) list.push([o, 'visible', false]); if (o.userData.ghost) list.push([o, 'ghost', true]); });
-  model.traverse(o => { o.visible = true; if (o.userData.ghost) { o.userData.ghost = false; paint(o); } }); ghosts.clear();
+  const list = [];
+  model.traverse(o => { if (o.isLineSegments) return; if (!o.visible) list.push([o, 'visible', false]); if (o.userData.ghost) list.push([o, 'ghost', true]); });
+  model.traverse(o => { if (o.isLineSegments) return; o.visible = true; if (o.userData.ghost) { o.userData.ghost = false; paint(o); } }); ghosts.clear();
   if (list.length) record(list);
   renderTree(); redraw();
 }
 $('bAll').onclick = showAll; $('tAll').onclick = showAll;
 
-// Tap (not drag) on the model acts by mode.
-const ray = new THREE.Raycaster(); let down = null, touches = 0;
-canvas.addEventListener('pointerdown', e => { touches++; down = touches === 1 ? { x:e.clientX, y:e.clientY, t:performance.now() } : null; });
-const lift = () => { touches = Math.max(0, touches - 1); };
-canvas.addEventListener('pointercancel', () => { lift(); down = null; });
+// A tap (not a drag) acts by mode. Double-tap: zoom to the part, or fit everything on empty space.
+let down = null, lastTap = null;
+canvas.addEventListener('pointerdown', e => { down = ctl.pts.size <= 1 ? { x:e.clientX, y:e.clientY, t:performance.now() } : null; });
 canvas.addEventListener('pointerup', e => {
-  lift();
-  if (!down || !model) return;
+  if (!down || !model || ctl.pts.size) { if (ctl.pts.size) down = null; return; }
   const d = down; down = null;
   if (Math.hypot(e.clientX-d.x, e.clientY-d.y) > 8 || performance.now()-d.t > 400) return;
-  const r = canvas.getBoundingClientRect();
-  ray.setFromCamera(new THREE.Vector2((e.clientX-r.left)/r.width*2-1, -(e.clientY-r.top)/r.height*2+1), camera);
-  const hits = ray.intersectObject(model, true).filter(h => h.object.isMesh && isShown(h.object) && (mode === 'ghost' || !h.object.userData.ghost) && (!clip.on || clip.plane.distanceToPoint(h.point) >= -1e-6));
-  const h = hits[0];
-  if (mode === 'select') return select(h ? byObj.get(h.object) : null);
+  const h = pickHit(e.clientX, e.clientY, h => mode === 'ghost' || !h.object.userData.ghost);
+  const now = performance.now();
+  const dbl = lastTap && now - lastTap.t < 320 && Math.hypot(e.clientX-lastTap.x, e.clientY-lastTap.y) < 30;
+  lastTap = dbl ? null : { t:now, x:e.clientX, y:e.clientY };
+  if (mode === 'select') {
+    if (dbl) return h ? fit(null, null, boxOf(h.object)) : fit(null);
+    return select(h ? byObj.get(h.object) : null);
+  }
   if (!h) return;
-  if (mode === 'hide') { setVisible([h.object], false); renderTree(); redraw(); }
-  else if (mode === 'ghost') { setGhost(h.object, !h.object.userData.ghost); renderTree(); redraw(); }
+  const it = byObj.get(h.object), target = it ? it.obj : h.object;
+  if (mode === 'hide') { setVisible([target], false); renderTree(); redraw(); }
+  else if (mode === 'ghost') { setGhost(target, !h.object.userData.ghost); renderTree(); redraw(); }
   else if (mode === 'cut') {
     const n = h.face.normal.clone().transformDirection(h.object.matrixWorld);
+    ray.setFromCamera(ndc(e.clientX, e.clientY), camera);
     if (n.dot(ray.ray.direction) > 0) n.negate(); // face toward the viewer
     startCut(n.negate(), h.point, 0.002);
   }
 });
 
 // ---------- part tree ----------
-const EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
-const GHO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none"/></svg>';
+const EYE = '<svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const GHO = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none"/></svg>';
 let flat = [], filt = '';
 function renderTree() {
   if (!$('sheet').classList.contains('show') || !items.length) return;
@@ -671,7 +868,7 @@ function renderTree() {
   $('tree').innerHTML = flat.map(([it, d], i) => {
     const vis = isShown(it.obj), gh = allGhost(it.obj);
     return `<div class="it${it === selected ? ' sel' : ''}" data-i="${i}" style="padding-left:${Math.min(d,8)*14}px">` +
-      (it.kids.length ? `<button class="tw" data-a="tw" aria-label="${it.open?'Collapse':'Expand'}" aria-expanded="${!!it.open}">${it.open||q?'▾':'▸'}</button>` : '<span class="tw" style="display:inline-block;width:38px"></span>') +
+      (it.kids.length ? `<button class="tw" data-a="tw" aria-label="${it.open?'Collapse':'Expand'}" aria-expanded="${!!it.open}">${it.open||q?'▾':'▸'}</button>` : '<span class="tw" style="display:inline-block;width:36px"></span>') +
       `<button class="ic${vis?'':' off'}" data-a="eye" aria-label="${vis?'Hide':'Show'} ${esc(it.label)}">${EYE}</button>` +
       `<button class="ic${gh?' gh':' off'}" data-a="gh" aria-label="${gh?'Make solid':'Make see-through'} ${esc(it.label)}">${GHO}</button>` +
       `<span class="nm" data-a="sel">${esc(it.label)}</span><span class="ct">${it.kids.length ? it.kids.length + ' · ' : ''}${fmtN(it.tris)}</span></div>`;
@@ -691,17 +888,14 @@ $('tree').onclick = e => {
 };
 $('q').oninput = e => { filt = e.target.value.trim(); renderTree(); };
 $('tExp').onclick = () => { const all = it => { it.open = true; it.kids.forEach(all) }; items.forEach(all); renderTree(); };
-function sheet(on) {
-  $('sheet').classList.toggle('show', on); $('bParts').classList.toggle('on', on);
-  renderTree();
-}
+function sheet(on) { $('sheet').classList.toggle('show', on); $('bParts').classList.toggle('on', on); renderTree(); }
 $('bParts').onclick = () => sheet(!$('sheet').classList.contains('show'));
 $('shX').onclick = () => sheet(false);
 
 // ---------- capped section ----------
 // The plane keeps the side its normal points to. Caps use the stencil buffer:
 // back faces +1, front faces -1, so pixels inside a cut solid stay non-zero and get the hatched cap.
-const clip = { on:false, plane:new THREE.Plane(), n:new THREE.Vector3(0,0,1), p0:new THREE.Vector3(), d:0, lo:-1, hi:1 };
+const clip = { on:false, plane:new THREE.Plane(), n:new V3(0,0,1), p0:new V3(), d:0, lo:-1, hi:1 };
 const stBack = new THREE.MeshBasicMaterial({ side:THREE.BackSide, colorWrite:false, depthWrite:false, depthTest:false, stencilWrite:true, stencilFunc:THREE.AlwaysStencilFunc, stencilFail:THREE.IncrementWrapStencilOp, stencilZFail:THREE.IncrementWrapStencilOp, stencilZPass:THREE.IncrementWrapStencilOp });
 const stFront = new THREE.MeshBasicMaterial({ side:THREE.FrontSide, colorWrite:false, depthWrite:false, depthTest:false, stencilWrite:true, stencilFunc:THREE.AlwaysStencilFunc, stencilFail:THREE.DecrementWrapStencilOp, stencilZFail:THREE.DecrementWrapStencilOp, stencilZPass:THREE.DecrementWrapStencilOp });
 const hatch = (() => {
@@ -714,7 +908,6 @@ const hatch = (() => {
 })();
 const capMat = new THREE.MeshBasicMaterial({ map:hatch, side:THREE.DoubleSide, stencilWrite:true, stencilRef:0, stencilFunc:THREE.NotEqualStencilFunc, stencilFail:THREE.ReplaceStencilOp, stencilZFail:THREE.ReplaceStencilOp, stencilZPass:THREE.ReplaceStencilOp });
 const cap = new THREE.Mesh(new THREE.PlaneGeometry(1,1), capMat); capScene.add(cap);
-const capLight = new THREE.AmbientLight(0xffffff, 1); capScene.add(capLight);
 
 function draw() {
   renderer.clear();
@@ -722,8 +915,7 @@ function draw() {
   if (!clip.on || !model) return;
   const hidden = [];
   const hide = o => { if (o.visible) { o.visible = false; hidden.push(o); } };
-  ghosts.forEach(hide);
-  if (edgesOn) model.traverse(o => { if (o.isLineSegments) hide(o); });
+  ghosts.forEach(hide); lines.forEach(hide);
   scene.overrideMaterial = stBack; renderer.render(scene, camera);
   scene.overrideMaterial = stFront; renderer.render(scene, camera);
   scene.overrideMaterial = null;
@@ -740,8 +932,7 @@ function setSide(side) {
 function startCut(n, p0, frac) {
   if (!model) return;
   clip.n.copy(n).normalize(); clip.p0.copy(p0);
-  // Slider range: how far the plane can travel through the model along n.
-  const b = fullBox, c = new THREE.Vector3(); let lo = Infinity, hi = -Infinity;
+  const b = fullBox, c = new V3(); let lo = Infinity, hi = -Infinity;
   for (let i = 0; i < 8; i++) { c.set(i&1?b.max.x:b.min.x, i&2?b.max.y:b.min.y, i&4?b.max.z:b.min.z); const t = c.sub(p0).dot(clip.n); lo = Math.min(lo,t); hi = Math.max(hi,t); }
   clip.lo = lo; clip.hi = hi; clip.d = frac == null ? 0 : (hi - lo) * frac;
   clip.on = true;
@@ -754,9 +945,9 @@ function applyCut() {
   clip.plane.setFromNormalAndCoplanarPoint(clip.n, p);
   renderer.clippingPlanes = [clip.plane];
   setSide(THREE.DoubleSide);
-  const s = radius * 4;
+  const s = sphere.radius * 4;
   cap.position.copy(p); cap.quaternion.setFromUnitVectors(Z, clip.n); cap.scale.set(s, s, 1);
-  hatch.repeat.set(s / (radius / 30), s / (radius / 30));
+  hatch.repeat.set(s / (sphere.radius / 30), s / (sphere.radius / 30));
   $('secV').value = Math.round((clip.d - clip.lo) / Math.max(1e-9, clip.hi - clip.lo) * 1000);
   $('secR').textContent = (clip.d >= 0 ? '+' : '') + fmtL(clip.d) + ' mm';
   const ax = Math.abs(clip.n.x) > 0.999 ? 'x' : Math.abs(clip.n.y) > 0.999 ? 'y' : Math.abs(clip.n.z) > 0.999 ? 'z' : '';
@@ -772,28 +963,15 @@ $('secF').onclick = () => { clip.n.negate(); clip.d = -clip.d; [clip.lo, clip.hi
 $('secOff').onclick = endCut;
 $('secAx').onclick = e => {
   const b = e.target.closest('button'); if (!b || !model) return;
-  const n = new THREE.Vector3(b.dataset.ax==='x'?1:0, b.dataset.ax==='y'?1:0, b.dataset.ax==='z'?1:0);
+  const n = new V3(b.dataset.ax==='x'?1:0, b.dataset.ax==='y'?1:0, b.dataset.ax==='z'?1:0);
   if (clip.on && Math.abs(clip.n.dot(n)) > 0.999) n.copy(clip.n);
-  startCut(n, fullBox.getCenter(new THREE.Vector3()), 0);
+  startCut(n, fullBox.getCenter(new V3()), 0);
 };
 
-// ---------- edges ----------
-$('bEdge').onclick = () => {
-  if (!model) return;
-  if (!edgesOn && stats.tris > 1.5e6) return dialog('Edges are off for this model', `At ${fmtN(stats.tris)} triangles, edge lines would cost too much memory on a phone.`, [{t:'OK',v:1,pri:true}]);
-  edgesOn = !edgesOn; $('bEdge').classList.toggle('on', edgesOn);
-  const cache = new Map();
-  for (const m of meshesOf(model)) {
-    let l = m.userData.edges;
-    if (edgesOn && !l) {
-      let eg = cache.get(m.geometry);
-      if (!eg) { eg = new THREE.EdgesGeometry(m.geometry, 35); cache.set(m.geometry, eg); }
-      l = m.userData.edges = new THREE.LineSegments(eg, edgeMat); l.raycast = () => {}; m.add(l);
-    }
-    if (l) l.visible = edgesOn;
-  }
-  redraw();
-};
+// ---------- edges (real B-rep edges from the CAD file) ----------
+function syncEdges() { $('bEdge').classList.toggle('on', edgesOn); lines.forEach(l => l.visible = edgesOn); redraw(); }
+$('bEdge').onclick = () => { edgesOn = !edgesOn; store.set('stepv.edges', edgesOn ? '1' : '0'); syncEdges(); };
+syncEdges();
 }
 </script>
 </body>
