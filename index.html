@@ -1,0 +1,800 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>STEP viewer</title>
+<meta name="claude:search" content="A pocket STEP file viewer for iPhone and iPad. Open a .step, .stp, .iges or .brep CAD file from the Files app and it is parsed on the device, then shown in 3D with free 360 degree rotation, pinch zoom, standard views, tap-to-hide and see-through bodies, a capped section cut placed by tapping a face, and a part tree. Aluminium-grey instrument look with an orange accent; a lightweight CAD model viewer like eDrawings.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="STEP">
+<meta name="theme-color" content="#e9eaec" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141517" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--ink:light-dark(#111214,#eceef0);--mute:light-dark(#5d6168,#9a9fa7);--panel:light-dark(#f7f7f8,#1d1f22);--line:light-dark(#0000001a,#ffffff1f);--acc:#ff4f00;--accInk:#fff;--glass:light-dark(#ffffffcc,#1d1f22cc);--hov:light-dark(#0000000d,#ffffff14)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 Geist,system-ui,-apple-system,sans-serif;overflow:hidden;overscroll-behavior:none;-webkit-user-select:none;user-select:none}
+button,select,label.btn{font:inherit;color:inherit}
+button,label.btn{border:0;background:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0}
+button:disabled{opacity:.3}
+button:focus-visible,select:focus-visible,label.btn:focus-within,input:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.glass{background:var(--glass);backdrop-filter:blur(14px) saturate(1.4);-webkit-backdrop-filter:blur(14px) saturate(1.4);border:1px solid var(--line);box-shadow:0 4px 18px #0000001f}
+.ib{width:44px;height:44px;border-radius:12px}
+.ib:active{background:var(--hov)}
+.ib.on{background:var(--acc);color:var(--accInk)}
+#stage{position:fixed;inset:0;touch-action:none}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+/* top: file pill + menu */
+#top{position:absolute;top:calc(env(safe-area-inset-top) + 8px);left:calc(env(safe-area-inset-left) + 10px);right:calc(env(safe-area-inset-right) + 10px);display:flex;gap:8px;align-items:flex-start;pointer-events:none}
+#top>*{pointer-events:auto}
+#name{flex:0 1 auto;border-radius:14px;padding:6px 12px 7px;max-width:calc(100% - 60px);display:none}
+#name b{display:block;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#read{display:block;font-size:12px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+#more{margin-left:auto;border-radius:14px}
+.has #name{display:block}
+/* menus */
+.menu{position:absolute;display:none;flex-direction:column;border-radius:14px;padding:6px;min-width:190px;z-index:6}
+.menu.show{display:flex}
+.menu button,.menu label.btn{justify-content:flex-start;gap:10px;min-height:44px;padding:0 12px;border-radius:10px;font-size:15px;white-space:nowrap}
+.menu button:active,.menu label.btn:active{background:var(--hov)}
+.menu hr{border:0;border-top:1px solid var(--line);margin:4px 6px}
+.menu .on{color:var(--acc)}
+.menu select{font-size:16px;border:0;background:none;color:var(--ink);padding:0 4px}
+#moreM{top:calc(env(safe-area-inset-top) + 60px);right:calc(env(safe-area-inset-right) + 10px)}
+#viewM{bottom:calc(env(safe-area-inset-bottom) + 72px);min-width:140px}
+#stage:has(.strip.show) #viewM{bottom:calc(env(safe-area-inset-bottom) + 124px)}
+/* bottom dock */
+#dock{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 12px);display:none;align-items:center;gap:2px;border-radius:18px;padding:4px;max-width:calc(100vw - 16px)}
+.has #dock{display:flex}
+#dock .sep{width:1px;height:26px;background:var(--line);margin:0 3px}
+/* floating strips above the dock */
+.strip{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 70px);display:none;align-items:center;gap:4px;border-radius:16px;padding:4px 4px 4px 12px;width:min(440px,calc(100vw - 16px))}
+.strip.show{display:flex}
+#sel b{flex:1;font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#sec{padding-left:8px}
+#stage:has(#sec.show) #sel{bottom:calc(env(safe-area-inset-bottom) + 124px)}
+#secV{flex:1;accent-color:var(--acc);height:40px}
+#secR{font-variant-numeric:tabular-nums;font-size:12px;color:var(--mute);min-width:58px;text-align:right}
+#secAx{display:flex}
+#secAx button{width:30px;height:40px;border-radius:9px;font-size:13px;font-weight:600}
+#secAx button.on{color:var(--acc)}
+#hint{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 72px);pointer-events:none;font-size:13px;padding:5px 12px;border-radius:999px;background:var(--ink);color:var(--bg);opacity:0;transition:opacity .3s;white-space:nowrap}
+#hint.show{opacity:.9}
+#sec.show~#hint,#sel.show~#hint{bottom:calc(env(safe-area-inset-bottom) + 124px)}
+/* empty + busy */
+#empty{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:18px;padding:24px;text-align:center;overflow:auto}
+.has #empty{display:none}
+#empty h2{margin:0;font-size:clamp(32px,9vw,48px);line-height:1.05;font-weight:500;letter-spacing:-.02em}
+#empty p{margin:0;max-width:34ch;color:var(--mute)}
+#empty .row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+.big{min-height:52px;padding:0 24px;font-size:16px;font-weight:500;border-radius:14px;border:1px solid var(--line);background:var(--panel)}
+.pri{background:var(--acc);border-color:var(--acc);color:var(--accInk)}
+#empty small{color:var(--mute);font-size:13px;max-width:40ch}
+#empty select{font-size:16px;min-height:40px;border-radius:10px;border:1px solid var(--line);background:var(--panel);padding:0 8px}
+#recent{display:grid;gap:6px;width:min(420px,88vw)}
+#recent:empty{display:none}
+.rf{display:flex;justify-content:space-between;gap:10px;text-align:left;width:100%;min-height:44px;padding:0 14px;border-radius:12px;border:1px solid var(--line);background:var(--panel)}
+.rf span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rf small{color:var(--mute);font-weight:400;flex:none}
+.lbl{font-size:13px;color:var(--mute)}
+.scale{width:min(320px,80vw);height:28px;background:repeating-linear-gradient(90deg,var(--ink) 0 1px,transparent 1px 10%) bottom/100% 14px no-repeat,repeating-linear-gradient(90deg,var(--ink) 0 1px,transparent 1px 2%) bottom/100% 7px no-repeat;border-bottom:1px solid var(--ink);position:relative;opacity:.8}
+.scale::after{content:"";position:absolute;left:62%;bottom:-1px;width:2px;height:28px;background:var(--acc)}
+#busy{position:absolute;inset:0;display:none;place-content:center;justify-items:center;gap:14px;background:color-mix(in srgb,var(--bg) 82%,transparent);text-align:center;padding:24px;z-index:7}
+#busy.show{display:grid}
+#busy ol{list-style:none;margin:0;padding:0;display:grid;gap:6px;text-align:left;font-size:15px}
+#busy li{color:var(--mute)}#busy li.now{color:var(--ink);font-weight:600}#busy li.now::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--acc);margin-right:8px;animation:p 1s infinite alternate}
+#busy li.ok{color:var(--ink)}#busy li.ok::before{content:"✓ ";color:var(--acc)}
+#busyT{font-variant-numeric:tabular-nums;font-size:28px;font-weight:500}
+@keyframes p{to{opacity:.2}}
+@media(prefers-reduced-motion:reduce){#busy li.now::before{animation:none}#sheet,#hint{transition:none}}
+/* parts sheet */
+#sheet{position:fixed;left:0;right:0;bottom:0;height:45vh;background:var(--panel);border-radius:18px 18px 0 0;transform:translateY(105%);transition:transform .22s ease;display:grid;grid-template-rows:auto minmax(0,1fr);z-index:5;padding-bottom:env(safe-area-inset-bottom);box-shadow:0 -10px 30px #0003}
+#sheet.show{transform:none}
+@media(min-width:900px){#sheet{left:auto;top:0;width:360px;height:auto;border-radius:0;transform:translateX(105%)}#sheet.show{transform:none}}
+#sheet .hd{display:flex;align-items:center;gap:6px;padding:8px 8px 6px 12px}
+#q{flex:1;font-size:16px;min-height:38px;border-radius:10px;border:1px solid var(--line);background:var(--bg);padding:0 10px;color:var(--ink)}
+#tree{overflow:auto;padding:0 6px 20px;-webkit-overflow-scrolling:touch}
+.it{display:flex;align-items:center;min-height:44px;border-radius:10px;font-size:15px}
+.it.sel{background:color-mix(in srgb,var(--acc) 16%,transparent)}
+.it .tw,.it .ic{min-width:36px;min-height:40px;border-radius:8px}
+.it .tw{color:var(--mute);font-size:12px}
+.it .ic svg{width:19px;height:19px}
+.it .ic.off{opacity:.28}
+.it .ic.gh{color:var(--acc)}
+.it .nm{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:10px 4px;cursor:pointer}
+.it .ct{color:var(--mute);font-size:12px;padding-right:8px;font-variant-numeric:tabular-nums}
+#dlg{position:fixed;inset:0;display:none;place-items:center;background:#0006;z-index:9;padding:20px}
+#dlg.show{display:grid}
+#dlg>div{background:var(--panel);border-radius:18px;padding:20px;max-width:420px;width:100%;display:grid;gap:12px}
+#dlg h4{margin:0;font-size:19px}#dlg p{margin:0;color:var(--mute)}
+#dlg .row{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+#dlg .row button{min-height:44px;padding:0 16px;border-radius:12px;border:1px solid var(--line);background:var(--bg);font-weight:500}
+#dlg .row button.pri{background:var(--acc);border-color:var(--acc);color:var(--accInk)}
+#dlgL{display:grid;gap:6px;max-height:50vh;overflow:auto}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style>
+<script type="importmap">{"imports":{"three":"./three.module.js"}}</script>
+</head>
+<body>
+<svg style="display:none" aria-hidden="true">
+  <symbol id="i-sel" viewBox="0 0 24 24"><path d="M5 3l14 8-6 1.5L10 19z"/></symbol>
+  <symbol id="i-hide" viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3 3.8M6.6 6.6C3.6 8.4 2 12 2 12s3.6 7 10 7a9.6 9.6 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+  <symbol id="i-ghost" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none" opacity=".45"/></symbol>
+  <symbol id="i-cut" viewBox="0 0 24 24"><path d="M3 21L21 3"/><path d="M5 9l4-4 10 10-4 4z" opacity=".5"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></symbol>
+  <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/></symbol>
+  <symbol id="i-tree" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r=".6" fill="currentColor"/><circle cx="4" cy="12" r=".6" fill="currentColor"/><circle cx="4" cy="18" r=".6" fill="currentColor"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="19" cy="12" r="1" fill="currentColor"/></symbol>
+  <symbol id="i-zoom" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5M11 8v6M8 11h6"/></symbol>
+  <symbol id="i-iso" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-flip" viewBox="0 0 24 24"><path d="M7 4v16M7 4L4 7M7 4l3 3M17 20V4M17 20l-3-3M17 20l3-3"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+</svg>
+<div id="stage">
+  <canvas id="cv" aria-label="3D model view"></canvas>
+
+  <div id="top">
+    <div id="name" class="glass"><b id="title">STEP viewer</b><span id="read"></span></div>
+    <button id="more" class="ib glass" aria-label="Menu" aria-haspopup="true"><svg><use href="#i-more"/></svg></button>
+  </div>
+  <div id="moreM" class="menu glass" role="menu">
+    <label class="btn" for="file">Open file<input id="file" type="file" class="sr"></label>
+    <button id="bRecent">Recent files</button>
+    <hr>
+    <button id="bAll">Show all bodies</button>
+    <button id="bEdge">Edge lines</button>
+    <hr>
+    <label class="btn">Quality <select id="qual2" aria-label="Mesh quality for next file"><option value="coarse">Coarse</option><option value="normal">Normal</option><option value="fine">Fine</option></select></label>
+  </div>
+  <div id="viewM" class="menu glass" role="menu">
+    <button id="bIso">Iso</button><button id="bFront">Front</button><button id="bTop">Top</button><button id="bRight">Right</button>
+  </div>
+
+  <div id="sel" class="strip glass" role="status"><b id="selN"></b>
+    <button id="selZoom" class="ib" aria-label="Zoom to part"><svg><use href="#i-zoom"/></svg></button>
+    <button id="selIso" class="ib" aria-label="Isolate part"><svg><use href="#i-iso"/></svg></button>
+    <button id="selGhost" class="ib" aria-label="Ghost part"><svg><use href="#i-ghost"/></svg></button>
+    <button id="selHide" class="ib" aria-label="Hide part"><svg><use href="#i-hide"/></svg></button>
+    <button id="selX" class="ib" aria-label="Clear selection"><svg><use href="#i-x"/></svg></button>
+  </div>
+  <div id="sec" class="strip glass">
+    <input id="secV" type="range" min="0" max="1000" value="500" aria-label="Section offset">
+    <span id="secR">0.00 mm</span>
+    <div id="secAx"><button data-ax="x">X</button><button data-ax="y">Y</button><button data-ax="z">Z</button></div>
+    <button id="secF" class="ib" aria-label="Flip cut side"><svg><use href="#i-flip"/></svg></button>
+    <button id="secOff" class="ib" aria-label="End cut"><svg><use href="#i-x"/></svg></button>
+  </div>
+  <div id="hint" role="status"></div>
+
+  <div id="dock" class="glass">
+    <div id="mode" style="display:flex;gap:2px">
+      <button data-m="select" class="ib on" aria-label="Tap selects"><svg><use href="#i-sel"/></svg></button>
+      <button data-m="hide" class="ib" aria-label="Tap hides"><svg><use href="#i-hide"/></svg></button>
+      <button data-m="ghost" class="ib" aria-label="Tap makes see-through"><svg><use href="#i-ghost"/></svg></button>
+      <button data-m="cut" class="ib" aria-label="Tap a face to cut"><svg><use href="#i-cut"/></svg></button>
+    </div>
+    <span class="sep"></span>
+    <button id="bUndo" class="ib" aria-label="Undo" disabled><svg><use href="#i-undo"/></svg></button>
+    <button id="bFit" class="ib" aria-label="Fit to view"><svg><use href="#i-fit"/></svg></button>
+    <button id="bViews" class="ib" aria-label="Standard views" aria-haspopup="true"><svg><use href="#i-cube"/></svg></button>
+    <button id="bParts" class="ib" aria-label="Part tree"><svg><use href="#i-tree"/></svg></button>
+  </div>
+
+  <div id="empty">
+    <div class="scale" aria-hidden="true"></div>
+    <h2>STEP, in your pocket</h2>
+    <p>Open a .step or .stp file from Files, iCloud Drive or a mail attachment. It is parsed right here on the phone and never uploaded.</p>
+    <div class="row">
+      <label class="btn big pri" for="file2">Open a file<input id="file2" type="file" class="sr"></label>
+      <button class="big" id="sample">Try a sample</button>
+    </div>
+    <div id="recent"></div>
+    <label class="lbl">Mesh quality <select id="qual">
+      <option value="coarse">Coarse (big files)</option>
+      <option value="normal" selected>Normal</option>
+      <option value="fine">Fine</option>
+    </select></label>
+    <small>Also reads IGES and BREP. Files up to about 50 MB open comfortably on an iPhone; bigger ones work best on Coarse.</small>
+  </div>
+  <div id="busy" role="status" aria-live="polite">
+    <div id="busyT">0.0 s</div>
+    <ol id="steps"></ol>
+    <button id="cancel" class="big">Cancel</button>
+  </div>
+</div>
+<aside id="sheet" aria-label="Part tree">
+  <div class="hd"><input id="q" type="search" placeholder="Filter parts" autocomplete="off"><button id="tAll" class="ib" aria-label="Show all"><svg><use href="#i-eye"/></svg></button><button id="tExp" class="ib" aria-label="Expand all"><svg><use href="#i-tree"/></svg></button><button id="shX" class="ib" aria-label="Close parts"><svg><use href="#i-x"/></svg></button></div>
+  <div id="tree"></div>
+</aside>
+<div id="dlg" role="dialog" aria-modal="true"><div><h4 id="dlgH"></h4><p id="dlgP"></p><div id="dlgL"></div><div class="row" id="dlgB"></div></div></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { TrackballControls } from './TrackballControls.js';
+try { if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('./sw.js'); } catch {}
+{
+const $ = id => document.getElementById(id);
+const store = { get(k){ try { return localStorage.getItem(k) } catch { return null } }, set(k,v){ try { localStorage.setItem(k,v) } catch {} } };
+const sess = { get(k){ try { return sessionStorage.getItem(k) } catch { return null } }, set(k,v){ try { v==null?sessionStorage.removeItem(k):sessionStorage.setItem(k,v) } catch {} } };
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const mb = n => n >= 1e6 ? (n/1e6).toFixed(1)+' MB' : Math.max(1,Math.round(n/1e3))+' KB';
+const fmtN = n => n >= 1e6 ? (n/1e6).toFixed(2)+'M' : n >= 1e3 ? (n/1e3).toFixed(1)+'k' : String(n);
+const fmtL = v => Math.abs(v) >= 1000 ? v.toFixed(0) : Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(2);
+
+const QUAL = {
+  coarse: { linearDeflectionType:'bounding_box_ratio', linearDeflection:0.004, angularDeflection:0.8 },
+  normal: { linearDeflectionType:'bounding_box_ratio', linearDeflection:0.001, angularDeflection:0.5 },
+  fine:   { linearDeflectionType:'bounding_box_ratio', linearDeflection:0.0003, angularDeflection:0.25 }
+};
+const qual = $('qual');
+if (QUAL[store.get('stepv.q')]) qual.value = store.get('stepv.q');
+const qual2 = $('qual2'); qual2.value = qual.value;
+qual.onchange = () => { store.set('stepv.q', qual.value); qual2.value = qual.value; };
+qual2.onchange = () => { qual.value = qual2.value; store.set('stepv.q', qual.value); };
+
+// ---------- renderer ----------
+const stage = $('stage'), canvas = $('cv');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias:true, alpha:true, stencil:true, powerPreference:'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+renderer.autoClear = false;
+const scene = new THREE.Scene();
+const capScene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 1e5);
+camera.up.set(0,0,1);
+camera.position.set(200,-200,160);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f96, 1.6));
+const key = new THREE.DirectionalLight(0xffffff, 1.8);
+key.position.set(0.4, 0.6, 1);
+camera.add(key); scene.add(camera);
+// Trackball: free 360° tumbling, no pole lock. One finger spins, two fingers pinch-zoom and pan.
+const controls = new TrackballControls(camera, canvas);
+controls.rotateSpeed = 3.2; controls.zoomSpeed = 1.4; controls.panSpeed = 0.9;
+controls.staticMoving = false; controls.dynamicDampingFactor = 0.18;
+let dirty = true, radius = 100;
+const redraw = () => { dirty = true };
+controls.addEventListener('change', redraw);
+function size() {
+  const w = stage.clientWidth, h = stage.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / Math.max(1,h); camera.updateProjectionMatrix();
+  controls.handleResize(); redraw();
+}
+const ro = new ResizeObserver(size); ro.observe(stage);
+renderer.setAnimationLoop(() => {
+  controls.update();
+  if (!dirty) return;
+  dirty = false;
+  const dist = camera.position.distanceTo(controls.target);
+  camera.near = Math.max(dist / 300, radius / 1e5); camera.far = dist + radius * 6; camera.updateProjectionMatrix();
+  draw();
+});
+
+// ---------- materials ----------
+let model = null, items = [], byObj = new Map(), selected = null, edgesOn = false, stats = null;
+const matCache = new Map(), ghostCache = new Map();
+const selMat = new THREE.MeshStandardMaterial({ color:0xff4f00, emissive:0xff4f00, emissiveIntensity:0.35, roughness:0.5, metalness:0.1 });
+const edgeMat = new THREE.LineBasicMaterial({ color:0x1a1b1e, transparent:true, opacity:0.55 });
+function mat(rgb) {
+  const k = rgb ? rgb.map(v=>v.toFixed(3)).join(',') : 'd';
+  let m = matCache.get(k);
+  if (!m) {
+    m = new THREE.MeshStandardMaterial({ color: rgb ? new THREE.Color().setRGB(rgb[0],rgb[1],rgb[2],THREE.SRGBColorSpace) : 0xb4b8be, roughness:0.55, metalness:0.12, polygonOffset:true, polygonOffsetFactor:1, polygonOffsetUnits:1, side: clip.on ? THREE.DoubleSide : THREE.FrontSide });
+    matCache.set(k, m);
+  }
+  return m;
+}
+function ghostOf(m) {
+  if (Array.isArray(m)) return m.map(ghostOf);
+  let g = ghostCache.get(m);
+  if (!g) { g = m.clone(); g.transparent = true; g.opacity = 0.18; g.depthWrite = false; g.side = THREE.DoubleSide; ghostCache.set(m, g); }
+  return g;
+}
+const ghosts = new Set();
+function paint(mesh) {
+  const hi = selected && isUnder(mesh, selected.obj);
+  mesh.material = hi ? selMat : mesh.userData.ghost ? ghostOf(mesh.userData.base) : mesh.userData.base;
+}
+const meshesOf = obj => { const a = []; obj.traverse(o => { if (o.isMesh) a.push(o) }); return a; };
+const isUnder = (o, a) => { for (let p = o; p; p = p.parent) if (p === a) return true; return false; };
+
+function clearModel() {
+  if (!model) return;
+  scene.remove(model);
+  const geos = new Set();
+  model.traverse(o => { if (o.geometry) geos.add(o.geometry) });
+  geos.forEach(g => g.dispose());
+  matCache.forEach(m => m.dispose()); matCache.clear();
+  ghostCache.forEach(m => m.dispose()); ghostCache.clear();
+  ghosts.clear(); undo.length = 0; syncUndo();
+  model = null; items = []; byObj.clear(); selected = null; stats = null;
+  $('sel').classList.remove('show'); $('read').textContent = ''; document.body.classList.remove('has'); $('tree').innerHTML = '';
+  edgesOn = false; $('bEdge').classList.remove('on');
+  endCut();
+  renderer.renderLists.dispose(); redraw();
+}
+
+// ---------- undo for hide / ghost ----------
+const undo = [];
+function syncUndo() { $('bUndo').disabled = !undo.length; }
+function record(list) { undo.push(list); if (undo.length > 100) undo.shift(); syncUndo(); }
+$('bUndo').onclick = () => {
+  const list = undo.pop(); syncUndo(); if (!list) return;
+  for (const [o, k, v] of list.reverse()) {
+    if (k === 'visible') o.visible = v;
+    else { o.userData.ghost = v; v ? ghosts.add(o) : ghosts.delete(o); paint(o); }
+  }
+  renderTree(); redraw();
+};
+function setVisible(objs, v) {
+  const list = objs.filter(o => o.visible !== v).map(o => [o, 'visible', o.visible]);
+  list.forEach(([o]) => o.visible = v);
+  if (list.length) record(list);
+}
+function setGhost(obj, v) {
+  const list = meshesOf(obj).filter(m => !!m.userData.ghost !== v).map(m => [m, 'ghost', !!m.userData.ghost]);
+  list.forEach(([m]) => { m.userData.ghost = v; v ? ghosts.add(m) : ghosts.delete(m); paint(m); });
+  if (list.length) record(list);
+}
+const allGhost = obj => meshesOf(obj).every(m => m.userData.ghost);
+
+// ---------- loading ----------
+const STEPS = [['engine','Load CAD engine'],['read','Read file'],['parse','Parse and mesh geometry'],['pack','Pack triangles'],['build','Build 3D scene']];
+let worker = null, timer = null, t0 = 0;
+function busy(on, stageName) {
+  $('busy').classList.toggle('show', on);
+  if (!on) { clearInterval(timer); return; }
+  let hit = false;
+  $('steps').innerHTML = STEPS.map(([k,l]) => {
+    const cls = k === stageName ? (hit = true, 'now') : hit ? '' : 'ok';
+    return `<li class="${cls}">${l}</li>`;
+  }).join('');
+}
+function fmtOf(name) {
+  const e = (name.split('.').pop() || '').toLowerCase();
+  return /^(igs|iges)$/.test(e) ? 'iges' : /^(brep|brp)$/.test(e) ? 'brep' : 'step';
+}
+function dialog(h, p, buttons, listHtml, onList) {
+  return new Promise(res => {
+    $('dlgH').textContent = h; $('dlgP').textContent = p; $('dlgP').hidden = !p;
+    $('dlgL').innerHTML = listHtml || '';
+    $('dlgB').innerHTML = buttons.map((b,i) => `<button data-i="${i}" class="${b.pri?'pri':''}">${esc(b.t)}</button>`).join('');
+    $('dlg').classList.add('show');
+    const close = v => { $('dlg').classList.remove('show'); res(v); };
+    $('dlgB').onclick = e => { const b = e.target.closest('button'); if (b) close(buttons[+b.dataset.i].v); };
+    $('dlgL').onclick = e => { const b = e.target.closest('button'); if (b && onList) { close(null); onList(b); } };
+  });
+}
+
+async function openFile(file, fromRecent) {
+  if (!file) return;
+  let q = qual.value;
+  if (file.size > 150e6) {
+    const r = await dialog('This is a big file', `${mb(file.size)} is near what an iPhone browser tab can hold while the CAD engine runs. Coarse quality gives it the best chance; Safari may still reload the page if memory runs out.`, [{t:'Cancel',v:null},{t:'Open on Coarse',v:'coarse',pri:true}]);
+    if (!r) return; q = r;
+  } else if (file.size > 50e6 && q !== 'coarse') {
+    q = await dialog('Large file', `${mb(file.size)} will mesh faster and use less memory on Coarse.`, [{t:'Keep '+q,v:q},{t:'Use Coarse',v:'coarse',pri:true}]);
+  }
+  clearModel();
+  $('empty').style.display = 'none';
+  $('title').textContent = file.name;
+  sess.set('stepv.inflight', JSON.stringify({ name:file.name, size:file.size, q }));
+  t0 = performance.now();
+  busy(true, 'engine');
+  timer = setInterval(() => $('busyT').textContent = ((performance.now()-t0)/1000).toFixed(1)+' s', 100);
+  worker = new Worker('./worker.js');
+  worker.onmessage = ({ data }) => {
+    if (data.stage === 'done') {
+      busy(true, 'build');
+      const w = worker; worker = null; w.terminate(); // frees the WASM heap
+      setTimeout(() => {
+        try { build(data, file.name); finish(null); if (!fromRecent) remember(file); } catch (e) { finish(e.message || String(e)); }
+      }, 30);
+    } else if (data.stage === 'error') { stop(); finish(data.message); }
+    else busy(true, data.stage);
+  };
+  worker.onerror = e => { e.preventDefault?.(); stop(); finish(/memory|alloc|abort/i.test(e.message||'') ? 'Ran out of memory while meshing. Try Coarse quality.' : (e.message || 'The CAD engine stopped unexpectedly. It may have run out of memory; try Coarse quality.')); };
+  worker.postMessage({ file, format: fmtOf(file.name), params: QUAL[q] });
+}
+function stop() { if (worker) { worker.terminate(); worker = null; } }
+function finish(err) {
+  busy(false); sess.set('stepv.inflight', null);
+  if (err) {
+    clearModel(); $('empty').style.display = ''; $('title').textContent = 'STEP viewer';
+    dialog('Could not open the file', err, [{t:'OK',v:1,pri:true}]);
+  }
+}
+$('cancel').onclick = () => { stop(); busy(false); sess.set('stepv.inflight', null); $('empty').style.display = ''; $('title').textContent = 'STEP viewer'; };
+for (const id of ['file','file2']) $(id).onchange = e => { const f = e.target.files[0]; e.target.value = ''; openFile(f); };
+$('sample').onclick = async () => {
+  try {
+    const r = await fetch('./sample-assembly.stp');
+    openFile(new File([await r.blob()], 'sample-assembly.stp'), true);
+  } catch (e) { dialog('Sample not available', String(e.message||e), [{t:'OK',v:1,pri:true}]); }
+};
+stage.addEventListener('dragover', e => e.preventDefault());
+stage.addEventListener('drop', e => { e.preventDefault(); openFile(e.dataTransfer.files[0]); });
+
+// Previous run died mid-parse (iOS reloads the page when a tab runs out of memory).
+{
+  const prev = sess.get('stepv.inflight');
+  if (prev) {
+    sess.set('stepv.inflight', null);
+    try {
+      const p = JSON.parse(prev);
+      qual.value = 'coarse'; store.set('stepv.q','coarse');
+      dialog('The last file ran out of memory', `${p.name} (${mb(p.size)}) made Safari reload the page. Quality is now set to Coarse; open it again to retry. Closing other tabs and apps also frees memory.`, [{t:'OK',v:1,pri:true}]);
+    } catch {}
+  }
+}
+
+// ---------- recent files (kept on this device in IndexedDB) ----------
+const RECENT_MAX = 8, RECENT_BYTES = 250e6;
+function db() {
+  return new Promise((res, rej) => {
+    try {
+      const r = indexedDB.open('stepv', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('files', { keyPath:'id' });
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    } catch (e) { rej(e); }
+  });
+}
+async function recents() {
+  try {
+    const d = await db();
+    return await new Promise(res => { const q = d.transaction('files').objectStore('files').getAll(); q.onsuccess = () => res(q.result.sort((a,b) => b.at - a.at)); q.onerror = () => res([]); });
+  } catch { return []; }
+}
+async function remember(file) {
+  if (file.size > RECENT_BYTES) return;
+  try {
+    const list = await recents(), d = await db();
+    const tx = d.transaction('files', 'readwrite'), st = tx.objectStore('files');
+    list.filter(r => r.name === file.name && r.size === file.size).forEach(r => st.delete(r.id));
+    const keep = list.filter(r => !(r.name === file.name && r.size === file.size));
+    let total = file.size;
+    keep.forEach((r, i) => { total += r.size; if (i >= RECENT_MAX - 1 || total > RECENT_BYTES * 2) st.delete(r.id); });
+    st.put({ id: Date.now() + Math.random(), name: file.name, size: file.size, at: Date.now(), blob: file });
+    tx.oncomplete = showRecents;
+  } catch {}
+}
+const ago = t => { const m = (Date.now()-t)/6e4; return m < 60 ? Math.max(1,Math.round(m))+' min ago' : m < 1440 ? Math.round(m/60)+' h ago' : Math.round(m/1440)+' d ago'; };
+const recentRows = list => list.map(r => `<button class="rf" data-id="${r.id}"><span>${esc(r.name)}</span><small>${mb(r.size)} · ${ago(r.at)}</small></button>`).join('');
+let recentList = [];
+async function showRecents() { recentList = await recents(); $('recent').innerHTML = recentList.length ? '<span class="lbl">Recent</span>' + recentRows(recentList.slice(0,4)) : ''; }
+const openRecent = b => { const r = recentList.find(x => String(x.id) === b.dataset.id); if (r) openFile(new File([r.blob], r.name), true); };
+$('recent').onclick = e => { const b = e.target.closest('.rf'); if (b) openRecent(b); };
+$('bRecent').onclick = async () => {
+  await showRecents();
+  if (!recentList.length) return dialog('No recent files', 'Files you open are kept on this phone so you can reopen them here in one tap.', [{t:'OK',v:1,pri:true}]);
+  dialog('Recent files', '', [{t:'Clear list',v:'clear'},{t:'Close',v:1,pri:true}], recentRows(recentList), openRecent).then(async v => {
+    if (v === 'clear') { try { const d = await db(); d.transaction('files','readwrite').objectStore('files').clear().onsuccess = showRecents; } catch {} }
+  });
+};
+showRecents();
+
+// ---------- scene build ----------
+function build(data, fileName) {
+  const geos = data.meshes.map(m => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(m.pos, 3));
+    if (m.nrm && m.nrm.length === m.pos.length) g.setAttribute('normal', new THREE.BufferAttribute(m.nrm, 3));
+    g.setIndex(new THREE.BufferAttribute(m.idx, 1));
+    if (!m.nrm) g.computeVertexNormals();
+    let mats;
+    if (m.groups) {
+      const list = [], keyIx = new Map();
+      for (const gr of m.groups) {
+        const mm = mat(gr.color); let i = keyIx.get(mm);
+        if (i === undefined) { i = list.length; list.push(mm); keyIx.set(mm, i); }
+        g.addGroup(gr.start, gr.count, i);
+      }
+      mats = list.length > 1 ? list : list[0];
+      if (list.length === 1) g.clearGroups();
+    } else mats = mat(m.color);
+    g.computeBoundingBox(); g.computeBoundingSphere();
+    return { g, mats, name: m.name, tris: m.idx.length / 3 };
+  });
+  let tris = 0, parts = 0;
+  const root = new THREE.Group(); root.name = fileName;
+  const mk = (gm, name) => { const me = new THREE.Mesh(gm.g, gm.mats); me.name = name; me.userData.base = gm.mats; tris += gm.tris; parts++; return me; };
+  function node(n, parentObj, parentItem, depth) {
+    const label = n.name || (depth === 0 ? fileName : 'Unnamed');
+    let obj, it;
+    if ((!n.children || !n.children.length) && n.meshes.length === 1) {
+      const gm = geos[n.meshes[0]];
+      obj = mk(gm, label);
+      it = { obj, label, kids: [], parent: parentItem, tris: gm.tris };
+    } else {
+      obj = new THREE.Group(); obj.name = label;
+      it = { obj, label, kids: [], parent: parentItem, tris: 0 };
+      for (const mi of n.meshes) {
+        const gm = geos[mi], me = mk(gm, gm.name || label);
+        obj.add(me);
+        const k = { obj: me, label: me.name, kids: [], parent: it, tris: gm.tris };
+        it.kids.push(k); byObj.set(me, k);
+      }
+      for (const c of n.children || []) node(c, obj, it, depth+1);
+    }
+    parentObj.add(obj); byObj.set(obj, it);
+    if (parentItem) parentItem.kids.push(it);
+    return it;
+  }
+  // Skip empty wrapper levels so the tree starts at the real assembly.
+  let r = data.root;
+  while (r && !r.meshes.length && r.children && r.children.length === 1 && r.children[0].children?.length) r = r.children[0];
+  const top = node(r, root, null, 0);
+  const count = it => it.tris = it.kids.length ? it.kids.reduce((s,k)=>s+count(k), it.tris) : it.tris;
+  count(top);
+  items = [top]; top.open = true;
+  model = root; scene.add(model); document.body.classList.add('has');
+  stats = { tris, parts, ms: performance.now() - t0 };
+  updateBox(); view('iso');
+  renderTree();
+}
+function visBox() {
+  const b = new THREE.Box3();
+  if (model) { model.updateMatrixWorld(true); model.traverseVisible(o => { if (o.isMesh) b.union(o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld)) }); }
+  return b;
+}
+let fullBox = new THREE.Box3();
+function updateBox() {
+  fullBox = visBox();
+  const s = fullBox.getSize(new THREE.Vector3());
+  radius = Math.max(s.length() / 2, 1e-3);
+  $('read').textContent = `${fmtL(s.x)} × ${fmtL(s.y)} × ${fmtL(s.z)} mm · ${stats.parts} bodies · ${fmtN(stats.tris)} tris · ${(stats.ms/1000).toFixed(1)} s`;
+}
+
+// ---------- camera ----------
+function fit(dir, up, box) {
+  box = box || visBox(); if (box.isEmpty()) box = fullBox; if (box.isEmpty()) return;
+  const d = dir ? dir.clone().normalize() : camera.position.clone().sub(controls.target).normalize();
+  if (up) camera.up.copy(up);
+  const sph = box.getBoundingSphere(new THREE.Sphere());
+  const fov = THREE.MathUtils.degToRad(camera.fov);
+  const fitR = sph.radius / Math.sin(Math.min(fov, 2 * Math.atan(Math.tan(fov/2) * camera.aspect)) / 2) * 1.05;
+  controls.target.copy(sph.center);
+  camera.position.copy(sph.center).addScaledVector(d, fitR);
+  camera.lookAt(sph.center);
+  controls.update(); redraw();
+}
+const Z = new THREE.Vector3(0,0,1), Y = new THREE.Vector3(0,1,0);
+const VIEWS = { iso:[new THREE.Vector3(1,-1,0.8), Z], front:[new THREE.Vector3(0,-1,0), Z], top:[new THREE.Vector3(0,0,1), Y], right:[new THREE.Vector3(1,0,0), Z] };
+const view = k => fit(VIEWS[k][0], VIEWS[k][1]);
+$('bFit').onclick = () => fit(null);
+$('bIso').onclick = () => view('iso');
+$('bFront').onclick = () => view('front');
+$('bTop').onclick = () => view('top');
+$('bRight').onclick = () => view('right');
+
+// ---------- menus ----------
+function menu(id, on) { document.querySelectorAll('.menu').forEach(m => m.classList.toggle('show', m.id === id && on)); }
+$('more').onclick = e => { e.stopPropagation(); menu('moreM', !$('moreM').classList.contains('show')); };
+$('bViews').onclick = e => {
+  e.stopPropagation(); const on = !$('viewM').classList.contains('show'); menu('viewM', on);
+  if (on) { const r = $('bViews').getBoundingClientRect(); $('viewM').style.left = Math.max(8, Math.min(innerWidth - 150, r.left + r.width/2 - 70)) + 'px'; }
+};
+document.addEventListener('pointerdown', e => { if (!e.target.closest('.menu,#more,#bViews')) menu(null, false); });
+document.querySelectorAll('.menu').forEach(m => m.addEventListener('click', e => { if (e.target.closest('button')) menu(null, false); }));
+$('file').addEventListener('change', () => menu(null, false));
+
+// ---------- tap modes ----------
+let mode = 'select';
+let hintT = 0;
+function flash(t) { clearTimeout(hintT); $('hint').textContent = t || ''; $('hint').classList.toggle('show', !!t && !!model); if (t) hintT = setTimeout(() => $('hint').classList.remove('show'), 2600); }
+const HINTS = { hide:'Tap bodies to hide them', ghost:'Tap bodies to make them see-through', cut:'Tap a face to cut there' };
+function setMode(m) {
+  mode = m;
+  document.querySelectorAll('#mode button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
+  flash(HINTS[m]);
+  if (m !== 'select') select(null);
+}
+$('mode').onclick = e => { const b = e.target.closest('button'); if (b) setMode(b.dataset.m); };
+
+function select(it) {
+  const prev = selected; selected = it;
+  if (prev) meshesOf(prev.obj).forEach(paint);
+  if (it) { meshesOf(it.obj).forEach(paint); $('selN').textContent = it.label; $('selGhost').setAttribute('aria-label', allGhost(it.obj) ? 'Make solid' : 'Make see-through'); $('selGhost').classList.toggle('on', allGhost(it.obj)); for (let p = it.parent; p; p = p.parent) p.open = true; }
+  $('sel').classList.toggle('show', !!it);
+  renderTree(); redraw();
+  if (it) document.querySelector('.it.sel')?.scrollIntoView({ block:'nearest' });
+}
+$('selX').onclick = () => select(null);
+$('selZoom').onclick = () => selected && fit(null, null, new THREE.Box3().setFromObject(selected.obj));
+$('selHide').onclick = () => { if (!selected) return; const it = selected; select(null); setVisible([it.obj], false); renderTree(); redraw(); };
+$('selGhost').onclick = () => { if (!selected) return; const it = selected; select(null); setGhost(it.obj, !allGhost(it.obj)); renderTree(); redraw(); };
+$('selIso').onclick = () => {
+  if (!selected) return;
+  const sel = selected.obj, objs = [];
+  model.traverse(o => { if (o === model) return; const v = isUnder(o, sel) || isUnder(sel, o); if (o.visible !== v) objs.push([o, v]); });
+  const list = objs.map(([o, v]) => [o, 'visible', o.visible]); objs.forEach(([o, v]) => o.visible = v);
+  if (list.length) record(list);
+  renderTree(); fit(null, null, new THREE.Box3().setFromObject(sel));
+};
+function showAll() {
+  if (!model) return;
+  const list = []; model.traverse(o => { if (!o.visible) list.push([o, 'visible', false]); if (o.userData.ghost) list.push([o, 'ghost', true]); });
+  model.traverse(o => { o.visible = true; if (o.userData.ghost) { o.userData.ghost = false; paint(o); } }); ghosts.clear();
+  if (list.length) record(list);
+  renderTree(); redraw();
+}
+$('bAll').onclick = showAll; $('tAll').onclick = showAll;
+
+// Tap (not drag) on the model acts by mode.
+const ray = new THREE.Raycaster(); let down = null, touches = 0;
+canvas.addEventListener('pointerdown', e => { touches++; down = touches === 1 ? { x:e.clientX, y:e.clientY, t:performance.now() } : null; });
+const lift = () => { touches = Math.max(0, touches - 1); };
+canvas.addEventListener('pointercancel', () => { lift(); down = null; });
+canvas.addEventListener('pointerup', e => {
+  lift();
+  if (!down || !model) return;
+  const d = down; down = null;
+  if (Math.hypot(e.clientX-d.x, e.clientY-d.y) > 8 || performance.now()-d.t > 400) return;
+  const r = canvas.getBoundingClientRect();
+  ray.setFromCamera(new THREE.Vector2((e.clientX-r.left)/r.width*2-1, -(e.clientY-r.top)/r.height*2+1), camera);
+  const hits = ray.intersectObject(model, true).filter(h => h.object.isMesh && isShown(h.object) && (mode === 'ghost' || !h.object.userData.ghost) && (!clip.on || clip.plane.distanceToPoint(h.point) >= -1e-6));
+  const h = hits[0];
+  if (mode === 'select') return select(h ? byObj.get(h.object) : null);
+  if (!h) return;
+  if (mode === 'hide') { setVisible([h.object], false); renderTree(); redraw(); }
+  else if (mode === 'ghost') { setGhost(h.object, !h.object.userData.ghost); renderTree(); redraw(); }
+  else if (mode === 'cut') {
+    const n = h.face.normal.clone().transformDirection(h.object.matrixWorld);
+    if (n.dot(ray.ray.direction) > 0) n.negate(); // face toward the viewer
+    startCut(n.negate(), h.point, 0.002);
+  }
+});
+
+// ---------- part tree ----------
+const EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const GHO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none"/></svg>';
+let flat = [], filt = '';
+function renderTree() {
+  if (!$('sheet').classList.contains('show') || !items.length) return;
+  flat = [];
+  const q = filt.toLowerCase();
+  const match = it => !q || it.label.toLowerCase().includes(q) || it.kids.some(match);
+  const walk = (it, d) => {
+    if (!match(it)) return;
+    flat.push([it, d]);
+    if ((it.open || q) && flat.length < 4000) it.kids.forEach(k => walk(k, d+1));
+  };
+  items.forEach(it => walk(it, 0));
+  $('tree').innerHTML = flat.map(([it, d], i) => {
+    const vis = isShown(it.obj), gh = allGhost(it.obj);
+    return `<div class="it${it === selected ? ' sel' : ''}" data-i="${i}" style="padding-left:${Math.min(d,8)*14}px">` +
+      (it.kids.length ? `<button class="tw" data-a="tw" aria-label="${it.open?'Collapse':'Expand'}" aria-expanded="${!!it.open}">${it.open||q?'▾':'▸'}</button>` : '<span class="tw" style="display:inline-block;width:38px"></span>') +
+      `<button class="ic${vis?'':' off'}" data-a="eye" aria-label="${vis?'Hide':'Show'} ${esc(it.label)}">${EYE}</button>` +
+      `<button class="ic${gh?' gh':' off'}" data-a="gh" aria-label="${gh?'Make solid':'Make see-through'} ${esc(it.label)}">${GHO}</button>` +
+      `<span class="nm" data-a="sel">${esc(it.label)}</span><span class="ct">${it.kids.length ? it.kids.length + ' · ' : ''}${fmtN(it.tris)}</span></div>`;
+  }).join('') + (flat.length >= 4000 ? '<p class="ct" style="padding:12px">Showing the first 4000 rows. Use the filter to narrow it down.</p>' : '');
+}
+function isShown(obj) { for (let o = obj; o && o !== model; o = o.parent) if (!o.visible) return false; return true; }
+$('tree').onclick = e => {
+  const row = e.target.closest('.it'), a = e.target.closest('[data-a]'); if (!row || !a) return;
+  const it = flat[+row.dataset.i][0];
+  if (a.dataset.a === 'tw') { it.open = !it.open; renderTree(); }
+  else if (a.dataset.a === 'eye') {
+    if (isShown(it.obj)) setVisible([it.obj], false);
+    else { const ch = []; for (let o = it.obj; o && o !== model; o = o.parent) ch.push(o); setVisible(ch, true); }
+    renderTree(); redraw();
+  } else if (a.dataset.a === 'gh') { setGhost(it.obj, !allGhost(it.obj)); renderTree(); redraw(); }
+  else select(it === selected ? null : it);
+};
+$('q').oninput = e => { filt = e.target.value.trim(); renderTree(); };
+$('tExp').onclick = () => { const all = it => { it.open = true; it.kids.forEach(all) }; items.forEach(all); renderTree(); };
+function sheet(on) {
+  $('sheet').classList.toggle('show', on); $('bParts').classList.toggle('on', on);
+  renderTree();
+}
+$('bParts').onclick = () => sheet(!$('sheet').classList.contains('show'));
+$('shX').onclick = () => sheet(false);
+
+// ---------- capped section ----------
+// The plane keeps the side its normal points to. Caps use the stencil buffer:
+// back faces +1, front faces -1, so pixels inside a cut solid stay non-zero and get the hatched cap.
+const clip = { on:false, plane:new THREE.Plane(), n:new THREE.Vector3(0,0,1), p0:new THREE.Vector3(), d:0, lo:-1, hi:1 };
+const stBack = new THREE.MeshBasicMaterial({ side:THREE.BackSide, colorWrite:false, depthWrite:false, depthTest:false, stencilWrite:true, stencilFunc:THREE.AlwaysStencilFunc, stencilFail:THREE.IncrementWrapStencilOp, stencilZFail:THREE.IncrementWrapStencilOp, stencilZPass:THREE.IncrementWrapStencilOp });
+const stFront = new THREE.MeshBasicMaterial({ side:THREE.FrontSide, colorWrite:false, depthWrite:false, depthTest:false, stencilWrite:true, stencilFunc:THREE.AlwaysStencilFunc, stencilFail:THREE.DecrementWrapStencilOp, stencilZFail:THREE.DecrementWrapStencilOp, stencilZPass:THREE.DecrementWrapStencilOp });
+const hatch = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 32;
+  const g = c.getContext('2d'); g.fillStyle = '#2b2d31'; g.fillRect(0,0,32,32);
+  g.strokeStyle = '#ff4f00'; g.lineWidth = 3;
+  for (const o of [-32, 0, 32]) { g.beginPath(); g.moveTo(o, 32); g.lineTo(o + 32, 0); g.stroke(); }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+})();
+const capMat = new THREE.MeshBasicMaterial({ map:hatch, side:THREE.DoubleSide, stencilWrite:true, stencilRef:0, stencilFunc:THREE.NotEqualStencilFunc, stencilFail:THREE.ReplaceStencilOp, stencilZFail:THREE.ReplaceStencilOp, stencilZPass:THREE.ReplaceStencilOp });
+const cap = new THREE.Mesh(new THREE.PlaneGeometry(1,1), capMat); capScene.add(cap);
+const capLight = new THREE.AmbientLight(0xffffff, 1); capScene.add(capLight);
+
+function draw() {
+  renderer.clear();
+  renderer.render(scene, camera);
+  if (!clip.on || !model) return;
+  const hidden = [];
+  const hide = o => { if (o.visible) { o.visible = false; hidden.push(o); } };
+  ghosts.forEach(hide);
+  if (edgesOn) model.traverse(o => { if (o.isLineSegments) hide(o); });
+  scene.overrideMaterial = stBack; renderer.render(scene, camera);
+  scene.overrideMaterial = stFront; renderer.render(scene, camera);
+  scene.overrideMaterial = null;
+  hidden.forEach(o => o.visible = true);
+  const planes = renderer.clippingPlanes; renderer.clippingPlanes = [];
+  renderer.render(capScene, camera);
+  renderer.clippingPlanes = planes;
+  renderer.clearStencil();
+}
+function setSide(side) {
+  matCache.forEach(m => { if (m.side !== side) { m.side = side; m.needsUpdate = true; } });
+  if (selMat.side !== side) { selMat.side = side; selMat.needsUpdate = true; }
+}
+function startCut(n, p0, frac) {
+  if (!model) return;
+  clip.n.copy(n).normalize(); clip.p0.copy(p0);
+  // Slider range: how far the plane can travel through the model along n.
+  const b = fullBox, c = new THREE.Vector3(); let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < 8; i++) { c.set(i&1?b.max.x:b.min.x, i&2?b.max.y:b.min.y, i&4?b.max.z:b.min.z); const t = c.sub(p0).dot(clip.n); lo = Math.min(lo,t); hi = Math.max(hi,t); }
+  clip.lo = lo; clip.hi = hi; clip.d = frac == null ? 0 : (hi - lo) * frac;
+  clip.on = true;
+  $('sec').classList.add('show');
+  applyCut();
+}
+function applyCut() {
+  clip.d = Math.min(clip.hi, Math.max(clip.lo, clip.d));
+  const p = clip.p0.clone().addScaledVector(clip.n, clip.d);
+  clip.plane.setFromNormalAndCoplanarPoint(clip.n, p);
+  renderer.clippingPlanes = [clip.plane];
+  setSide(THREE.DoubleSide);
+  const s = radius * 4;
+  cap.position.copy(p); cap.quaternion.setFromUnitVectors(Z, clip.n); cap.scale.set(s, s, 1);
+  hatch.repeat.set(s / (radius / 30), s / (radius / 30));
+  $('secV').value = Math.round((clip.d - clip.lo) / Math.max(1e-9, clip.hi - clip.lo) * 1000);
+  $('secR').textContent = (clip.d >= 0 ? '+' : '') + fmtL(clip.d) + ' mm';
+  const ax = Math.abs(clip.n.x) > 0.999 ? 'x' : Math.abs(clip.n.y) > 0.999 ? 'y' : Math.abs(clip.n.z) > 0.999 ? 'z' : '';
+  document.querySelectorAll('#secAx button').forEach(b => b.classList.toggle('on', b.dataset.ax === ax));
+  redraw();
+}
+function endCut() {
+  clip.on = false; renderer.clippingPlanes = []; setSide(THREE.FrontSide);
+  $('sec').classList.remove('show'); if (mode === 'cut') setMode('select'); redraw();
+}
+$('secV').oninput = e => { clip.d = clip.lo + (clip.hi - clip.lo) * (+e.target.value / 1000); applyCut(); };
+$('secF').onclick = () => { clip.n.negate(); clip.d = -clip.d; [clip.lo, clip.hi] = [-clip.hi, -clip.lo]; applyCut(); };
+$('secOff').onclick = endCut;
+$('secAx').onclick = e => {
+  const b = e.target.closest('button'); if (!b || !model) return;
+  const n = new THREE.Vector3(b.dataset.ax==='x'?1:0, b.dataset.ax==='y'?1:0, b.dataset.ax==='z'?1:0);
+  if (clip.on && Math.abs(clip.n.dot(n)) > 0.999) n.copy(clip.n);
+  startCut(n, fullBox.getCenter(new THREE.Vector3()), 0);
+};
+
+// ---------- edges ----------
+$('bEdge').onclick = () => {
+  if (!model) return;
+  if (!edgesOn && stats.tris > 1.5e6) return dialog('Edges are off for this model', `At ${fmtN(stats.tris)} triangles, edge lines would cost too much memory on a phone.`, [{t:'OK',v:1,pri:true}]);
+  edgesOn = !edgesOn; $('bEdge').classList.toggle('on', edgesOn);
+  const cache = new Map();
+  for (const m of meshesOf(model)) {
+    let l = m.userData.edges;
+    if (edgesOn && !l) {
+      let eg = cache.get(m.geometry);
+      if (!eg) { eg = new THREE.EdgesGeometry(m.geometry, 35); cache.set(m.geometry, eg); }
+      l = m.userData.edges = new THREE.LineSegments(eg, edgeMat); l.raycast = () => {}; m.add(l);
+    }
+    if (l) l.visible = edgesOn;
+  }
+  redraw();
+};
+}
+</script>
+</body>
+</html>
