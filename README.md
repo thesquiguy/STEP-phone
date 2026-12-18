@@ -1,7 +1,7 @@
 # STEP viewer (iPhone / iPad / desktop browser)
 
 A static web app. Open .step/.stp (also .iges, .brep) files; parsing runs on the device
-with OCCT compiled to WebAssembly (occt-import-js 0.0.23), rendering with three.js r186.
+with OCCT 7.9.3 compiled to WebAssembly (occt-js 0.1.7), rendering with three.js r186.
 
 ## Use it
 Live at https://thesquiguy.github.io/STEP-phone/ (GitHub Pages from `main`, no build step).
